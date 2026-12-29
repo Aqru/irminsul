@@ -3,7 +3,7 @@ use async_trait::async_trait;
 use pcap::{Active, Capture, ConnectionStatus, Device};
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 
-use crate::capture::{CaptureBackend, CaptureError, PORT_RANGE, Result};
+use crate::capture::{CaptureBackend, CaptureError, PORT_RANGE, Result, to_ethernet};
 use crate::quiet;
 
 pub struct PcapBackend {
@@ -135,6 +135,7 @@ impl PcapBackend {
         device_identifier: String,
     ) {
         let mut has_captured = false;
+        let link_type = capture.get_datalink().0;
         let about = format!("packet loop {device_identifier}");
         loop {
             match capture.next_packet() {
@@ -143,7 +144,10 @@ impl PcapBackend {
                         quiet::capture().over(&about);
                     }
                     has_captured = true;
-                    if packet_tx.send(Ok(packet.data.to_vec())).is_err() {
+                    let Some(packet) = to_ethernet(link_type, packet.data) else {
+                        continue;
+                    };
+                    if packet_tx.send(Ok(packet)).is_err() {
                         // If the `PcapBackend` is dropped, the receiver side will be dropped, and
                         // `send` will return an error.  This is a signal to terminate this thread.
                         tracing::info!(
