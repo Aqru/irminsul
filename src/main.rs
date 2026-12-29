@@ -29,6 +29,7 @@ mod player_data;
 mod quiet;
 #[cfg(test)]
 mod session;
+mod tally;
 mod update;
 mod wish;
 

@@ -22,6 +22,7 @@ use crate::decoder::Decoder;
 use crate::follow::Follow;
 use crate::live::{Live, Outcome, from_server};
 use crate::player_data::PlayerData;
+use crate::tally::Tally;
 use crate::{APP_ID, AppState, DataUpdated, Message, State, quiet};
 
 struct AppStateManager {
@@ -67,6 +68,7 @@ pub struct Monitor {
     capture_failed_rx: mpsc::UnboundedReceiver<String>,
     follow: Option<Follow>,
     live: Live,
+    tally: Tally,
 }
 
 impl Monitor {
@@ -103,6 +105,7 @@ impl Monitor {
             capture_failed_rx,
             follow,
             live: Live::default(),
+            tally: Tally::default(),
         })
     }
 
@@ -210,6 +213,7 @@ impl Monitor {
                 GamePacket::Connection(ConnectionPacket::HandshakeRequested)
             ) {
                 self.live.on_login(&self.player_data);
+                self.tally.on_login(now);
             }
         }
         let GamePacket::Commands(commands) = packet else {
@@ -227,6 +231,12 @@ impl Monitor {
                 if let Err(e) = log_command(&command) {
                     tracing::info!("error logging command {e}");
                 }
+            }
+
+            if from_server && let Some(follow) = &self.follow {
+                let ours = |message: &[u8]| self.live.is_ours(&self.player_data, message);
+                self.tally
+                    .on_command(&command, follow.has_snapshot(), ours, now);
             }
 
             if let Some(items) = matches_item_packet(&command) {
