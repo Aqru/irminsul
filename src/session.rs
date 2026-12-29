@@ -54,13 +54,17 @@ fn session_key() -> Vec<u8> {
 }
 
 fn udp(payload: &[u8]) -> Vec<u8> {
+    between(22101, 50000, payload)
+}
+
+fn between(from: u16, to: u16, payload: &[u8]) -> Vec<u8> {
     let size = 8 + payload.len() as u16;
     let mut packet = vec![0; 12];
     packet.extend([0x08, 0x00, 0x45, 0]);
     packet.extend((20 + size).to_be_bytes());
     packet.extend([0, 0, 0, 0, 64, 17, 0, 0, 10, 0, 0, 1, 10, 0, 0, 2]);
-    packet.extend(22101u16.to_be_bytes());
-    packet.extend(50000u16.to_be_bytes());
+    packet.extend(from.to_be_bytes());
+    packet.extend(to.to_be_bytes());
     packet.extend(size.to_be_bytes());
     packet.extend([0, 0]);
     packet.extend(payload);
@@ -123,6 +127,19 @@ impl Server {
             self.next += 1;
         }
         packets
+    }
+
+    /// The game has got everything so far.
+    fn acknowledged(&self) -> Vec<Vec<u8>> {
+        let mut segment = Vec::new();
+        segment.extend(7u32.to_le_bytes()); // conversation
+        segment.extend([1, 2, 3, 4]); // the game's own
+        segment.extend([82, 0]); // an answer
+        segment.extend(1024u16.to_le_bytes()); // window
+        segment.extend([0; 8]); // time, number
+        segment.extend(self.next.to_le_bytes());
+        segment.extend([0; 8]); // length, the game's own
+        vec![between(50000, 22101, &segment)]
     }
 }
 
@@ -284,4 +301,31 @@ async fn started_in_the_middle_of_the_game_is_late() {
     }
     pc.wait(1);
     assert_eq!(pc.status("phase"), "late");
+}
+
+/// The game has got a packet and nobody will send it again, but the capture has missed it.
+#[tokio::test]
+async fn a_missed_packet_does_not_end_the_reading() {
+    let game = Game::new();
+    let (mut pc, mut server) = (Pc::new().await, Server::new());
+    pc.login(&mut server, &game, 1);
+    pc.wait(4);
+    assert_eq!(pc.status("missed"), 0);
+
+    let flower = |level| m().msg(8, game.artifact(11, game.flowers[0], level));
+    let mut upgrade = server.command(500, m().int(1, 1).msg(8, Msg(vec![0; 700])));
+    upgrade.remove(1);
+    pc.get(upgrade);
+    pc.get(server.command(500, flower(5)));
+    pc.wait(6);
+    assert_eq!(pc.flower().0, 0, "the packet may still come");
+    pc.get(server.acknowledged());
+    pc.wait(6);
+    assert_eq!(pc.flower().0, 4);
+    assert_eq!(pc.status("phase"), "saved");
+    assert_eq!(pc.status("missed"), 1);
+
+    pc.login(&mut Server::new(), &game, 5);
+    pc.wait(4);
+    assert_eq!(pc.status("missed"), 0, "the whole stash is here again");
 }
