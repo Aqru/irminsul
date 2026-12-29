@@ -43,7 +43,8 @@ impl Cards {
         for device in devices {
             let about = PcapBackend::get_device_identifier(&device);
             if list_is_new {
-                tracing::info!("Available device {about}, details: {device:?}");
+                // Without the addresses: people share logs.
+                tracing::info!("Available device {about}, {:?}", device.flags);
             }
             if self.reading.cards.contains_key(&device.name) {
                 continue;

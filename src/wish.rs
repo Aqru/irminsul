@@ -152,7 +152,8 @@ impl Wish {
 
         validate_url(&url).await?;
 
-        tracing::info!("found {url}");
+        // Not the URL itself: the key in it opens the wish history, and people share logs.
+        tracing::info!("found the wish history url");
         self.prev_url = url.to_string();
         let _ = self.url_tx.send(Some(url));
 
@@ -208,10 +209,32 @@ async fn validate_url(url: &str) -> Result<()> {
         retcode: i32,
     }
 
-    let response: Response = reqwest::get(url).await?.error_for_status()?.json().await?;
+    let answer = async { reqwest::get(url).await?.error_for_status()?.json().await };
+    // The error goes to the log, and by default it names the URL with the key.
+    let response: Response = answer.await.map_err(reqwest::Error::without_url)?;
     if response.retcode != 0 {
         return Err(anyhow!("error code: {}", response.retcode));
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn an_error_does_not_name_the_key() {
+        // Nobody listens on port 1.
+        let error = validate_url("http://127.0.0.1:1/log?authkey=SECRET&game_biz=hk4e_global")
+            .await
+            .unwrap_err();
+        for text in [
+            format!("{error}"),
+            format!("{error:#}"),
+            format!("{error:?}"),
+        ] {
+            assert!(!text.contains("SECRET"), "{text}");
+        }
+    }
 }
