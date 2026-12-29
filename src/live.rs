@@ -20,7 +20,8 @@ use crate::player_data::PlayerData;
 const PROP_ASCENSION: u32 = 1002;
 const PROP_LEVEL: u32 = 4001;
 const WEAPON_SLOT: u64 = 6;
-/// A list of items that look deleted is believed only if none of them is heard of around that time.
+/// A list of items that look deleted is believed only if none of them is heard of around that time. Once
+/// the command is known to delete, only what comes after the list counts.
 const DELETE_DOUBT: Duration = Duration::from_secs(3);
 const MAX_LOGGED_SHAPES: usize = 300;
 
@@ -112,6 +113,10 @@ struct Deletion {
     command_id: u16,
     guids: Vec<u64>,
     at: Instant,
+    /// One of the items was mentioned just before the list: locked in front of it, or used up right after.
+    doubtful: bool,
+    /// One of the items was mentioned after the list: it is alive.
+    alive: bool,
 }
 
 /// Where the «put on» packet of this game version keeps the avatar and the slot.
@@ -129,6 +134,8 @@ pub struct Live {
     seen: HashMap<u64, Instant>,
     /// Commands that listed items which turned out to be alive.
     not_deletions: HashSet<u16>,
+    /// Commands whose lists nobody has contradicted.
+    sure_deletions: HashSet<u16>,
     equip_shape: Option<EquipShape>,
     logged: HashSet<(u16, String)>,
     /// Built from the state when first needed, dropped when the state changes.
@@ -137,10 +144,13 @@ pub struct Live {
 }
 
 impl Live {
-    /// A new login: a snapshot is coming, what was in doubt does not matter any more.
+    /// A new login: a snapshot is coming, what was in doubt does not matter any more. What the commands
+    /// were neither: a mistake would last for days, and an update of the game changes their numbers.
     pub fn on_login(&mut self, data: &PlayerData) {
         self.deletions.clear();
         self.seen.clear();
+        self.not_deletions.clear();
+        self.sure_deletions.clear();
         self.known = None;
         self.before_login = Some(Snapshot::of(data)).filter(|s| !s.characters.is_empty());
     }
@@ -203,7 +213,7 @@ impl Live {
         if !items.is_empty() {
             let mut outcome = Outcome::Quiet;
             for item in items {
-                self.seen.insert(item.guid, now);
+                self.mention(item.guid, now);
                 outcome = outcome.and(data.upsert_item(item));
             }
             return outcome;
@@ -225,15 +235,28 @@ impl Live {
         if let Some(guids) = known.deleted(&fields)
             && !self.not_deletions.contains(&command.command_id)
         {
+            let doubtful = guids.iter().any(|guid| {
+                let seen = self.seen.get(guid);
+                seen.is_some_and(|&at| now.duration_since(at) <= DELETE_DOUBT)
+            });
             self.deletions.push(Deletion {
                 command_id: command.command_id,
                 guids,
                 at: now,
+                doubtful,
+                alive: false,
             });
             return Outcome::Nothing;
         }
         self.log_shape(known, command.command_id, &fields);
         Outcome::Nothing
+    }
+
+    fn mention(&mut self, guid: u64, now: Instant) {
+        self.seen.insert(guid, now);
+        for deletion in &mut self.deletions {
+            deletion.alive |= deletion.guids.contains(&guid);
+        }
     }
 
     /// Does a message name our items or characters?
@@ -255,18 +278,18 @@ impl Live {
             .partition(|d| now.duration_since(d.at) >= DELETE_DOUBT);
         self.deletions = waiting;
         for deletion in due {
-            let alive = deletion.guids.iter().any(|guid| {
-                self.seen
-                    .get(guid)
-                    .is_some_and(|&at| at + DELETE_DOUBT >= deletion.at)
-            });
-            if alive {
-                tracing::info!(
-                    "live: command {} lists items but does not delete them",
-                    deletion.command_id
-                );
-                self.not_deletions.insert(deletion.command_id);
-            } else if !self.not_deletions.contains(&deletion.command_id) {
+            let id = deletion.command_id;
+            let sure = self.sure_deletions.contains(&id);
+            if deletion.alive && !sure {
+                if self.not_deletions.insert(id) {
+                    tracing::info!("live: command {id} lists items but does not delete them");
+                }
+            } else if deletion.alive || self.not_deletions.contains(&id) {
+                // This list is not believed, the next one of the command may be.
+            } else if deletion.doubtful && !sure {
+                tracing::info!("live: command {id} lists items that have just changed, skipped");
+            } else {
+                self.sure_deletions.insert(id);
                 outcome = outcome.and(data.delete_items(&deletion.guids));
             }
         }
@@ -309,7 +332,7 @@ impl Live {
                         slot,
                     });
                 }
-                self.seen.insert(guid, now);
+                self.mention(guid, now);
                 Some(data.wear(avatar, guid, equip.slot))
             }
             [] => {
@@ -1156,6 +1179,45 @@ pub(crate) mod tests {
         g.get(701, m().list(2, &[ACCOUNT | 14]).int(5, 1));
         g.wait(DELETE_DOUBT);
         assert!(g.has(14));
+    }
+
+    /// Two upgrades in a row: the first leaves some ore, the second eats the rest of it.
+    #[test]
+    fn a_stack_used_up_right_after_a_change_does_not_stop_deletions() {
+        let mut g = Game::new();
+        let ore = g.stack(16, 1);
+        g.get(500, m().msg(8, ore));
+        g.wait(Duration::from_secs(1));
+        g.get(700, m().list(2, &[ACCOUNT | 16]).int(5, 1));
+        g.wait(DELETE_DOUBT);
+        g.wait(Duration::from_secs(60));
+        g.get(700, m().list(2, &[ACCOUNT | 13]).int(5, 1));
+        assert_eq!(g.wait(DELETE_DOUBT), Outcome::Changed);
+        assert!(!g.has(13));
+
+        // Now the command is known: unlocked and salvaged at once.
+        let unlocked = g.artifact(14, g.sands, 1);
+        g.get(500, m().msg(8, unlocked));
+        g.get(700, m().list(2, &[ACCOUNT | 14]).int(5, 1));
+        g.wait(DELETE_DOUBT);
+        assert!(!g.has(14));
+    }
+
+    /// The numbers of commands change with an update of the game, and we may outlive it.
+    #[test]
+    fn a_new_login_forgets_what_the_commands_were() {
+        let mut g = Game::new();
+        g.get(700, m().list(2, &[ACCOUNT | 13]).int(5, 1));
+        let locked = g.artifact(13, g.flowers[2], 1);
+        g.get(500, m().msg(8, locked));
+        g.wait(DELETE_DOUBT);
+        assert!(g.has(13));
+
+        g.live.on_login(&g.data);
+        g.snapshot();
+        g.get(700, m().list(2, &[ACCOUNT | 13]).int(5, 1));
+        g.wait(DELETE_DOUBT);
+        assert!(!g.has(13));
     }
 
     #[test]
