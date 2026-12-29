@@ -196,6 +196,9 @@ impl Monitor {
 
     fn handle_packet(&mut self, packet: Vec<u8>) {
         let from_server = from_server(&packet, PORT_RANGE);
+        if let Some(follow) = &mut self.follow {
+            follow.on_traffic(Instant::now());
+        }
         let Some(packet) = self.sniffer.receive_packet(packet) else {
             return;
         };

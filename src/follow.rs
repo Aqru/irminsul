@@ -40,6 +40,7 @@ const UNREADABLE_PACKETS: u32 = 300;
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(120);
 const HEARTBEAT: Duration = Duration::from_secs(10);
 const CAPTURE_RETRY: Duration = Duration::from_secs(10);
+const TRAFFIC_STEP: Duration = Duration::from_secs(30);
 /// A capture that has started may end at once, again and again. After this time it works.
 const CAPTURE_WORKS: Duration = Duration::from_secs(60);
 
@@ -74,6 +75,8 @@ struct Status<'a> {
     pending: bool,
     /// Whose stash it is: the UID of the account.
     uid: Option<u64>,
+    /// When the game was last heard, up to [`TRAFFIC_STEP`] behind. No phase says that it was closed.
+    game_at: Option<i64>,
     /// Another build than the dashboard's own is replaced when nobody plays.
     exe: Option<PathBuf>,
     error: Option<&'a str>,
@@ -85,6 +88,7 @@ pub struct Follow {
     error: Option<String>,
     saved_at: Option<i64>,
     uid: Option<u64>,
+    game_at: Option<(Instant, i64)>,
     last_export: Option<String>,
 
     login_at: Option<Instant>,
@@ -115,6 +119,7 @@ impl Follow {
             error: None,
             saved_at: None,
             uid: None,
+            game_at: None,
             last_export: None,
             login_at: None,
             unreadable_packets: 0,
@@ -139,6 +144,16 @@ impl Follow {
             }
             self.phase = phase;
             self.status_at = None;
+        }
+    }
+
+    /// Any packet on the ports of the game, readable or not. Only the time is kept.
+    pub fn on_traffic(&mut self, now: Instant) {
+        if self
+            .game_at
+            .is_none_or(|(at, _)| now.duration_since(at) >= TRAFFIC_STEP)
+        {
+            self.game_at = Some((now, Utc::now().timestamp_millis()));
         }
     }
 
@@ -318,6 +333,7 @@ impl Follow {
             login_at: self.logged_in_at,
             pending: self.live && self.changed_at.is_some(),
             uid: self.uid,
+            game_at: self.game_at.map(|(_, at)| at),
             exe: std::env::current_exe().ok(),
             error: self.error.as_deref(),
         };
@@ -400,6 +416,29 @@ mod tests {
         assert_eq!(fs::read_to_string(folder.join(EXPORT_FILE)).unwrap(), "{}");
         assert_eq!(status(&folder)["phase"], "saved");
         assert!(status(&folder)["savedAt"].is_i64());
+    }
+
+    #[test]
+    fn the_status_says_when_the_game_was_last_heard() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut f = Follow::new(dir.path().into()).unwrap();
+        let said = |f: &mut Follow, t: Instant| {
+            f.tick(t);
+            status(dir.path())["gameAt"].as_i64()
+        };
+        let t = Instant::now();
+        assert_eq!(said(&mut f, t), None);
+        f.on_traffic(t);
+        let first = said(&mut f, t + HEARTBEAT);
+        assert!(first.is_some());
+
+        std::thread::sleep(Duration::from_millis(5));
+        f.on_traffic(t + TRAFFIC_STEP - Duration::from_secs(1));
+        assert_eq!(said(&mut f, t + HEARTBEAT * 2), first, "too early");
+        f.on_traffic(t + TRAFFIC_STEP);
+        let second = said(&mut f, t + HEARTBEAT * 3);
+        assert!(second > first);
+        assert_eq!(said(&mut f, t + HEARTBEAT * 100), second, "silence");
     }
 
     /// A stash that is saved: the changes after it are made during the game.
