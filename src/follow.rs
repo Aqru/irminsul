@@ -22,6 +22,12 @@ pub const STATUS_FILE: &str = "irminsul-status.json";
 
 /// Items and characters arrive as separate packets right after login.
 const LOGIN_QUIET: Duration = Duration::from_secs(3);
+/// Upgrades and swaps come in series: the export waits for the end of one.
+const LIVE_QUIET: Duration = Duration::from_secs(5);
+/// A series that does not end is exported on the way, at the first [`STEP_QUIET`] after this time.
+const LIVE_LONGEST: Duration = Duration::from_secs(30);
+/// One action may come as two packets (taken off, put on): never between them.
+const STEP_QUIET: Duration = Duration::from_secs(1);
 /// So many packets in a row without a single readable command: the session key is unknown.
 const UNREADABLE_PACKETS: u32 = 300;
 /// The game talks, but the stash packets were not recognised in this time after login.
@@ -51,6 +57,10 @@ struct Status<'a> {
     /// Milliseconds since the epoch. Older than a few heartbeats: Irminsul is closed.
     updated_at: i64,
     saved_at: Option<i64>,
+    /// The last login of the game seen here.
+    login_at: Option<i64>,
+    /// A change made during the game is seen and not in the stash yet.
+    pending: bool,
     error: Option<&'a str>,
 }
 
@@ -66,6 +76,11 @@ pub struct Follow {
     has_items: bool,
     has_characters: bool,
     changed_at: Option<Instant>,
+    /// The change that waits is made during the game, not a login.
+    live: bool,
+    /// The first of the changes that wait.
+    live_since: Option<Instant>,
+    logged_in_at: Option<i64>,
 
     status_at: Option<Instant>,
     retry_capture_at: Option<Instant>,
@@ -86,6 +101,9 @@ impl Follow {
             has_items: false,
             has_characters: false,
             changed_at: None,
+            live: false,
+            live_since: None,
+            logged_in_at: None,
             status_at: None,
             retry_capture_at: None,
         })
@@ -104,6 +122,7 @@ impl Follow {
         match packet {
             GamePacket::Connection(ConnectionPacket::HandshakeRequested) => {
                 self.login_at = Some(now);
+                self.logged_in_at = Some(Utc::now().timestamp_millis());
                 self.unreadable_packets = 0;
                 self.has_items = false;
                 self.has_characters = false;
@@ -131,23 +150,48 @@ impl Follow {
         }
     }
 
+    /// Both halves of this login's stash are here: changes can be put on top.
+    pub fn has_snapshot(&self) -> bool {
+        self.has_items && self.has_characters
+    }
+
+    /// A change during the game. The export of a login does not wait for it, it takes it along.
+    pub fn on_change(&mut self, now: Instant) {
+        if self.changed_at.is_none() {
+            self.live = true;
+            self.live_since = Some(now);
+            self.status_at = None;
+        }
+        if self.live {
+            self.changed_at = Some(now);
+        }
+    }
+
     pub fn on_items(&mut self, now: Instant) {
+        self.live = false;
         self.has_items = true;
         self.changed_at = Some(now);
     }
 
     pub fn on_characters(&mut self, now: Instant) {
+        self.live = false;
         self.has_characters = true;
         self.changed_at = Some(now);
     }
 
     /// Time to export: the whole stash is here and nothing has come for a moment.
     pub fn export_due(&self, now: Instant) -> bool {
-        self.has_items
-            && self.has_characters
-            && self
-                .changed_at
-                .is_some_and(|at| now.duration_since(at) >= LOGIN_QUIET)
+        let Some(quiet) = self.changed_at.map(|at| now.duration_since(at)) else {
+            return false;
+        };
+        let long = self
+            .live_since
+            .is_some_and(|at| now.duration_since(at) >= LIVE_LONGEST);
+        self.has_snapshot()
+            && match self.live {
+                true => quiet >= if long { STEP_QUIET } else { LIVE_QUIET },
+                false => quiet >= LOGIN_QUIET,
+            }
     }
 
     /// Replaces the export in one step, so a reader never sees half a file. A failure is tried
@@ -210,6 +254,8 @@ impl Follow {
             phase: self.phase,
             updated_at: Utc::now().timestamp_millis(),
             saved_at: self.saved_at,
+            login_at: self.logged_in_at,
+            pending: self.live && self.changed_at.is_some(),
             error: self.error.as_deref(),
         };
         let written = serde_json::to_vec(&status)
@@ -281,6 +327,73 @@ mod tests {
         assert!(status(&folder)["savedAt"].is_i64());
     }
 
+    /// A stash that is saved: the changes after it are made during the game.
+    fn in_game(dir: &tempfile::TempDir, t: Instant) -> Follow {
+        let mut f = Follow::new(dir.path().into()).unwrap();
+        f.on_packet(&login(), t);
+        f.on_items(t);
+        f.on_characters(t);
+        f.on_change(t + Duration::from_secs(1));
+        assert!(f.export_due(t + LOGIN_QUIET), "a login does not wait");
+        f.export("a".into());
+        f
+    }
+
+    #[test]
+    fn a_short_series_gives_one_export_after_it_ends() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = Instant::now();
+        let mut f = in_game(&dir, t);
+        let mut last = t;
+        for _ in 0..5 {
+            last += LIVE_QUIET / 2;
+            f.on_change(last);
+            assert!(!f.export_due(last + LIVE_QUIET / 2));
+        }
+        assert!(f.export_due(last + LIVE_QUIET));
+    }
+
+    #[test]
+    fn a_long_series_is_exported_on_the_way_but_not_inside_an_action() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = Instant::now();
+        let mut f = in_game(&dir, t);
+        for round in 0..2 {
+            let start = t + (LIVE_LONGEST + LIVE_QUIET) * round;
+            let mut last = start;
+            while last < start + LIVE_LONGEST {
+                f.on_change(last);
+                assert!(!f.export_due(last + STEP_QUIET));
+                last += STEP_QUIET * 2;
+            }
+            f.on_change(last);
+            assert!(
+                !f.export_due(last + STEP_QUIET / 2),
+                "the second half comes"
+            );
+            assert!(f.export_due(last + STEP_QUIET));
+            f.export(format!("series {round}"));
+        }
+    }
+
+    #[test]
+    fn the_status_tells_about_a_change_that_waits() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = Instant::now();
+        let mut f = in_game(&dir, t);
+        let status = |f: &mut Follow, now| -> serde_json::Value {
+            f.tick(now);
+            serde_json::from_slice(&fs::read(dir.path().join(STATUS_FILE)).unwrap()).unwrap()
+        };
+        let saved = status(&mut f, t);
+        assert_eq!(saved["pending"], false);
+        assert!(saved["loginAt"].is_i64());
+        f.on_change(t);
+        assert_eq!(status(&mut f, t)["pending"], true, "at once, not in 10 s");
+        f.export("b".into());
+        assert_eq!(status(&mut f, t)["pending"], false);
+    }
+
     #[test]
     fn a_new_login_waits_for_its_own_stash() {
         let dir = tempfile::tempdir().unwrap();
@@ -290,7 +403,10 @@ mod tests {
         f.on_items(t);
         f.on_packet(&login(), t);
         f.on_characters(t);
-        assert!(!f.export_due(t + LOGIN_QUIET), "items are from the old login");
+        assert!(
+            !f.export_due(t + LOGIN_QUIET),
+            "items are from the old login"
+        );
     }
 
     #[test]
@@ -330,7 +446,11 @@ mod tests {
         }
         assert_eq!(f.phase, Phase::Reading);
         f.tick(t + LOGIN_TIMEOUT);
-        assert_eq!(f.phase, Phase::Unreadable, "no stash packets were recognised");
+        assert_eq!(
+            f.phase,
+            Phase::Unreadable,
+            "no stash packets were recognised"
+        );
     }
 
     #[test]

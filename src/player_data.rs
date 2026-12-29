@@ -31,12 +31,12 @@ pub struct ExportSettings {
 }
 
 pub struct PlayerData {
-    game_data: AnimeGameData,
+    pub(crate) game_data: AnimeGameData,
     achievements: Vec<Achievement>,
-    characters: Vec<AvatarInfo>,
-    items: Vec<Item>,
+    pub(crate) characters: Vec<AvatarInfo>,
+    pub(crate) items: Vec<Item>,
 
-    character_equip_guid_map: HashMap<u64, u32>,
+    pub(crate) character_equip_guid_map: HashMap<u64, u32>,
 }
 
 impl PlayerData {

@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 use anime_game_data::AnimeGameData;
 use anyhow::{Context, Result, anyhow};
 use auto_artifactarium::{
-    GameCommand, GamePacket, GameSniffer, matches_achievement_packet, matches_avatar_packet,
-    matches_item_packet,
+    ConnectionPacket, GameCommand, GamePacket, GameSniffer, matches_achievement_packet,
+    matches_avatar_packet, matches_item_packet,
 };
 use base64::prelude::*;
 use chrono::prelude::*;
@@ -17,8 +17,9 @@ use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
 use crate::app::SavedAppState;
-use crate::capture::{BackendType, CaptureError, create_capture};
+use crate::capture::{BackendType, CaptureError, PORT_RANGE, create_capture};
 use crate::follow::Follow;
+use crate::live::{Live, Outcome, from_server};
 use crate::player_data::PlayerData;
 use crate::{APP_ID, AppState, DataUpdated, Message, State};
 
@@ -64,6 +65,7 @@ pub struct Monitor {
     capture_failed_tx: mpsc::UnboundedSender<String>,
     capture_failed_rx: mpsc::UnboundedReceiver<String>,
     follow: Option<Follow>,
+    live: Live,
 }
 
 impl Monitor {
@@ -99,6 +101,7 @@ impl Monitor {
             capture_failed_tx,
             capture_failed_rx,
             follow,
+            live: Live::default(),
         })
     }
 
@@ -133,7 +136,10 @@ impl Monitor {
         let Some(follow) = &mut self.follow else {
             return;
         };
-        if follow.export_due(now) {
+        if follow.has_snapshot() && self.live.tick(&mut self.player_data, now) == Outcome::Changed {
+            follow.on_change(now);
+        }
+        if follow.export_due(now) && self.live.settled() {
             // Always the full stash, whatever is chosen in the window for manual exports.
             let settings = SavedAppState::default().export_settings;
             match self.player_data.export_genshin_optimizer(&settings) {
@@ -187,11 +193,18 @@ impl Monitor {
     }
 
     fn handle_packet(&mut self, packet: Vec<u8>) {
+        let from_server = from_server(&packet, PORT_RANGE);
         let Some(packet) = self.sniffer.receive_packet(packet) else {
             return;
         };
         if let Some(follow) = &mut self.follow {
             follow.on_packet(&packet, Instant::now());
+            if matches!(
+                packet,
+                GamePacket::Connection(ConnectionPacket::HandshakeRequested)
+            ) {
+                self.live.on_login(&self.player_data);
+            }
         }
         let GamePacket::Commands(commands) = packet else {
             return;
@@ -216,6 +229,9 @@ impl Monitor {
                 updated.items_updated = Some(Instant::now());
                 if let Some(follow) = &mut self.follow {
                     follow.on_items(Instant::now());
+                    if follow.has_snapshot() {
+                        self.live.on_snapshot(&self.player_data);
+                    }
                 }
                 has_new_data = true;
             } else if let Some(avatars) = matches_avatar_packet(&command) {
@@ -224,6 +240,9 @@ impl Monitor {
                 updated.characters_updated = Some(Instant::now());
                 if let Some(follow) = &mut self.follow {
                     follow.on_characters(Instant::now());
+                    if follow.has_snapshot() {
+                        self.live.on_snapshot(&self.player_data);
+                    }
                 }
                 has_new_data = true;
             } else if let Some(achievements) = matches_achievement_packet(&command) {
@@ -234,6 +253,14 @@ impl Monitor {
                 self.player_data.process_achievements(&achievements);
                 updated.achievements_updated = Some(Instant::now());
                 has_new_data = true;
+            } else if from_server
+                && let Some(follow) = &mut self.follow
+                && follow.has_snapshot()
+            {
+                let now = Instant::now();
+                if self.live.on_command(&mut self.player_data, &command, now) == Outcome::Changed {
+                    follow.on_change(now);
+                }
             }
         }
 
