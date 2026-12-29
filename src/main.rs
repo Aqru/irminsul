@@ -17,6 +17,7 @@ use crate::player_data::ExportSettings;
 mod admin;
 mod app;
 mod capture;
+mod follow;
 mod good;
 mod monitor;
 mod player_data;
@@ -110,6 +111,11 @@ struct Args {
         default_value_t = capture::DEFAULT_CAPTURE_BACKEND_TYPE
     )]
     capture_backend: capture::BackendType,
+
+    /// Unattended mode (genshin-lab): capture starts by itself and the stash is
+    /// saved to this folder after every login. No update check.
+    #[arg(long = "export-dir")]
+    export_dir: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, Default)]
@@ -171,6 +177,7 @@ fn main() -> eframe::Result {
     }
 
     let capture_backend = args.capture_backend;
+    let export_dir = args.export_dir;
 
     let background_image_size = [1600., 1000.];
 
@@ -195,6 +202,7 @@ fn main() -> eframe::Result {
                 cc,
                 reload_handle,
                 capture_backend,
+                export_dir,
             )))
         }),
     )

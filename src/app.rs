@@ -26,7 +26,7 @@ use crate::{
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct SavedAppState {
-    export_settings: ExportSettings,
+    pub(crate) export_settings: ExportSettings,
     #[serde(default)]
     auto_start_capture: bool,
     log_raw_packets: bool,
@@ -88,6 +88,7 @@ pub struct IrminsulApp {
     optimizer_export_target: OptimizerExportTarget,
 
     restarting: bool,
+    unattended: bool,
 
     saved_state: SavedAppState,
 }
@@ -113,6 +114,7 @@ fn start_async_runtime(
     egui_ctx: Context,
     log_packets_rx: watch::Receiver<bool>,
     capture_backend: capture::BackendType,
+    export_dir: Option<PathBuf>,
 ) -> (
     mpsc::UnboundedSender<Message>,
     watch::Receiver<AppState>,
@@ -130,9 +132,13 @@ fn start_async_runtime(
 
         rt.block_on(async {
             // Before starting the monitor, check for updates if not in debug mode
-            tracing::info!("Checking for update");
-            if let Err(e) = check_for_app_update(&state_tx, &mut ui_message_rx).await {
-                tracing::error!("error checking for update: {e}");
+            // Not in unattended mode: nobody is there to answer, and the official build has no
+            // unattended mode.
+            if export_dir.is_none() {
+                tracing::info!("Checking for update");
+                if let Err(e) = check_for_app_update(&state_tx, &mut ui_message_rx).await {
+                    tracing::error!("error checking for update: {e}");
+                }
             }
 
             // Check for wish URL
@@ -160,6 +166,7 @@ fn start_async_runtime(
                 ui_message_rx,
                 log_packets_rx,
                 capture_backend,
+                export_dir,
             )
             .await
             {
@@ -181,7 +188,9 @@ impl IrminsulApp {
         cc: &eframe::CreationContext<'_>,
         mut tracing_reload_handle: ReloadHandle,
         capture_backend: capture::BackendType,
+        export_dir: Option<PathBuf>,
     ) -> Self {
+        let unattended = export_dir.is_some();
         egui_extras::install_image_loaders(&cc.egui_ctx);
         egui_material_icons::initialize(&cc.egui_ctx);
 
@@ -194,9 +203,10 @@ impl IrminsulApp {
         tracing_reload_handle.set_filter(saved_state.tracing_level.get_filter());
         let (log_packets_tx, log_packets_rx) = watch::channel(saved_state.log_raw_packets);
         let (ui_message_tx, state_rx, wish_url_rx) =
-            start_async_runtime(cc.egui_ctx.clone(), log_packets_rx, capture_backend);
+            start_async_runtime(cc.egui_ctx.clone(), log_packets_rx, capture_backend, export_dir);
 
-        if saved_state.auto_start_capture {
+        // In unattended mode the monitor starts the capture itself.
+        if saved_state.auto_start_capture && !unattended {
             if let Err(e) = ui_message_tx.send(Message::StartCapture) {
                 tracing::error!("Failed to send auto start message: {e}");
             }
@@ -219,6 +229,7 @@ impl IrminsulApp {
             optimizer_save_path: None,
             optimizer_export_target: OptimizerExportTarget::None,
             restarting: false,
+            unattended,
             state_rx,
             wish_url_rx,
         }
@@ -520,6 +531,11 @@ impl IrminsulApp {
             if modal.should_close() {
                 self.optimizer_settings_open = false;
             }
+        }
+        if self.unattended {
+            ui.label("genshin-lab: склад сохраняется сам");
+            ui.label("после каждого входа в игру");
+            ui.separator();
         }
         self.capture_ui(ui, app_state);
         ui.separator();
