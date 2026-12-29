@@ -225,6 +225,22 @@ fn what_was_pressed_just_before_the_first_hit_is_of_the_fight() {
 }
 
 #[test]
+fn the_health_of_an_enemy_is_written_as_it_changes() {
+    let mut recorder = started();
+    recorder.command(1_000, UNION, &hit(AYAKA_ENTITY, 300.0, 300.0, 1).0);
+    recorder.command(1_020, PROPERTIES, &health(900.0).0);
+    recorder.command(1_040, PROPERTIES, &health(900.0).0);
+    // It heals.
+    recorder.command(2_000, PROPERTIES, &health(950.0).0);
+    recorder.command(3_000, UNION, &hit(AYAKA_ENTITY, 950.0, 950.0, 2).0);
+    recorder.command(3_010, PROPERTIES, &health(0.0).0);
+    let file = file::File::new(&only(recorder), "test", |_| None).unwrap();
+    let json = serde_json::to_value(&file).unwrap();
+    let expected = serde_json::json!([{"t": 20, "hp": 900.0}, {"t": 1000, "hp": 950.0}, {"t": 2010, "hp": 0.0}]);
+    assert_eq!(json["enemies"][0]["health"], expected);
+}
+
+#[test]
 fn a_boss_with_the_number_of_the_dead_one_is_another() {
     let mut recorder = started();
     recorder.command(1000, UNION, &hit(AYAKA_ENTITY, 1000.0, 1000.0, 1).0);

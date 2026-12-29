@@ -53,6 +53,12 @@ pub struct File {
 }
 
 #[derive(Serialize)]
+struct Left {
+    t: i64,
+    hp: f32,
+}
+
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Enemy {
     id: u64,
@@ -64,6 +70,9 @@ struct Enemy {
     hp_before: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     hp_after: Option<f32>,
+    /// Whether it heals, and how much of a hit has reached the health.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    health: Vec<Left>,
     #[serde(skip_serializing_if = "Option::is_none")]
     appeared: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -315,6 +324,11 @@ impl File {
             max_hp: enemy.max_hp,
             hp_before: enemy.hp_before,
             hp_after: enemy.hp_after,
+            health: enemy
+                .hp
+                .iter()
+                .map(|&(at, hp)| Left { t: since(at), hp })
+                .collect(),
             appeared: enemy.appeared.map(since),
             died: enemy.died.map(since),
         });

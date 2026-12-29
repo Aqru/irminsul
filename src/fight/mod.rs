@@ -172,6 +172,8 @@ pub struct Enemy {
     /// Before the first hit and by the last word of the server.
     pub hp_before: Option<f32>,
     pub hp_after: Option<f32>,
+    /// Every word of the server about it: (when, how much is left).
+    pub hp: Vec<(i64, f32)>,
     /// Milliseconds of the unix time. None: it was there before we listened.
     pub appeared: Option<i64>,
     pub died: Option<i64>,
@@ -466,6 +468,9 @@ impl Recorder {
                 let enemies = self.fight.iter_mut().flat_map(|f| &mut f.enemies);
                 // The dead stay dead: a boss may come back under the same number.
                 for enemy in enemies.filter(|e| e.entity == id && e.hp_after != Some(0.0)) {
+                    if let Some(hp) = entity.hp.filter(|_| enemy.hp_after != entity.hp) {
+                        enemy.hp.push((at, hp));
+                    }
                     enemy.hp_after = entity.hp;
                     if entity.hp == Some(0.0) {
                         enemy.died = Some(at);
@@ -773,6 +778,7 @@ impl Recorder {
                     max_hp: entity.max_hp,
                     hp_before: entity.hp,
                     hp_after: entity.hp,
+                    hp: Vec::new(),
                     appeared: entity.appeared,
                     died: None,
                     entity: target,
