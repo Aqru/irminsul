@@ -5,10 +5,9 @@
 //! says what is going on, so the dashboard can tell the player in words why there is no stash yet
 //! (most often: Irminsul was started when the game was already past its login screen).
 
-use std::fs;
-use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+use std::{fs, io};
 
 use auto_artifactarium::{ConnectionPacket, GamePacket};
 use chrono::Utc;

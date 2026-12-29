@@ -18,6 +18,7 @@ mod admin;
 mod app;
 mod background;
 mod capture;
+mod decoder;
 #[cfg(any(windows, test))]
 mod elevated;
 mod follow;

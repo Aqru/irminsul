@@ -41,10 +41,9 @@ pub fn ensure_admin() {
     use windows::Win32::UI::WindowsAndMessaging::{GW_OWNER, GetWindow, SW_SHOWNORMAL};
     use windows::core::{PCWSTR, w};
 
-    // Quoted: a folder in the arguments may have spaces in it.
     let args_str = env::args()
         .skip(1)
-        .map(|arg| format!("\"{arg}\""))
+        .map(|arg| quoted(&arg))
         .collect::<Vec<_>>()
         .join(" ");
 
@@ -187,4 +186,36 @@ fn show_packet_capture_permissions_missing_dialog() {
     );
 
     std::process::exit(1);
+}
+
+/// One argument as Windows programs read it back: it may have spaces, and a backslash means itself
+/// everywhere but before a quote, so a folder that ends with one would swallow the closing quote.
+#[cfg(any(windows, test))]
+fn quoted(arg: &str) -> String {
+    let mut result = String::from("\"");
+    let mut backslashes = 0;
+    for c in arg.chars() {
+        if c == '"' {
+            result.push_str(&"\\".repeat(backslashes + 1));
+        }
+        backslashes = if c == '\\' { backslashes + 1 } else { 0 };
+        result.push(c);
+    }
+    result.push_str(&"\\".repeat(backslashes));
+    result.push('"');
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_argument_is_read_back_the_same() {
+        assert_eq!(quoted("--headless"), r#""--headless""#);
+        assert_eq!(quoted(r"C:\my stash"), r#""C:\my stash""#);
+        assert_eq!(quoted(r"C:\my stash\"), r#""C:\my stash\\""#);
+        assert_eq!(quoted(r#"a\"b"#), r#""a\\\"b""#);
+        assert_eq!(quoted(""), r#""""#);
+    }
 }

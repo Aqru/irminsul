@@ -69,6 +69,7 @@ fn head(file: &Path) -> io::Result<String> {
 }
 
 /// None: another copy works in this folder. The lock goes away with the process, whatever ends it.
+#[allow(clippy::incompatible_msrv)] // try_lock is newer than rust-version, but the build is always nightly
 pub fn lock(dir: &Path) -> io::Result<Option<File>> {
     fs::create_dir_all(dir)?;
     let file = File::create(dir.join(LOCK_FILE))?;
