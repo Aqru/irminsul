@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
@@ -63,7 +63,8 @@ pub struct Good {
     pub characters: Vec<Character>,
     pub artifacts: Vec<Artifact>,
     pub weapons: Vec<Weapon>,
-    pub materials: HashMap<String, u32>,
+    /// Sorted: the same stash gives the same file.
+    pub materials: BTreeMap<String, u32>,
 }
 
 /// GOOD key for the Traveler before their element is appended.

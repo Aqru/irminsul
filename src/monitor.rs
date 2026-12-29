@@ -1,7 +1,8 @@
 use std::collections::HashMap;
 use std::fs;
 use std::io::{BufWriter, Write};
-use std::time::Instant;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use anime_game_data::AnimeGameData;
 use anyhow::{Context, Result, anyhow};
@@ -15,7 +16,9 @@ use flate2::read::GzDecoder;
 use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
-use crate::capture::{BackendType, create_capture};
+use crate::app::SavedAppState;
+use crate::capture::{BackendType, CaptureError, create_capture};
+use crate::follow::Follow;
 use crate::player_data::PlayerData;
 use crate::{APP_ID, AppState, DataUpdated, Message, State};
 
@@ -58,6 +61,9 @@ pub struct Monitor {
     packet_tx: mpsc::UnboundedSender<Vec<u8>>,
     packet_rx: mpsc::UnboundedReceiver<Vec<u8>>,
     capture_backend: BackendType,
+    capture_failed_tx: mpsc::UnboundedSender<String>,
+    capture_failed_rx: mpsc::UnboundedReceiver<String>,
+    follow: Option<Follow>,
 }
 
 impl Monitor {
@@ -66,6 +72,7 @@ impl Monitor {
         mut ui_message_rx: mpsc::UnboundedReceiver<Message>,
         log_packet_rx: watch::Receiver<bool>,
         capture_backend: BackendType,
+        export_dir: Option<PathBuf>,
     ) -> Result<Self> {
         let mut app_state = AppStateManager::new(state_tx.borrow().clone(), state_tx.clone());
         let game_data = get_database(&mut app_state, &mut ui_message_rx).await?;
@@ -73,6 +80,11 @@ impl Monitor {
         let keys = load_keys()?;
         let sniffer = GameSniffer::new().set_initial_keys(keys);
         let (packet_tx, packet_rx) = mpsc::unbounded_channel();
+        let (capture_failed_tx, capture_failed_rx) = mpsc::unbounded_channel();
+        let follow = export_dir
+            .map(Follow::new)
+            .transpose()
+            .context("can't use the export folder")?;
 
         Ok(Self {
             app_state,
@@ -84,18 +96,55 @@ impl Monitor {
             packet_tx,
             packet_rx,
             capture_backend,
+            capture_failed_tx,
+            capture_failed_rx,
+            follow,
         })
     }
 
     pub async fn run(mut self) {
         self.app_state.update_app_state(State::Main);
+        if self.follow.is_some() {
+            self.handle_ui_msg(Message::StartCapture);
+        }
+        let mut tick = tokio::time::interval(Duration::from_secs(1));
 
         loop {
             #[rustfmt::skip]
                 tokio::select! {
                     Some(packet) = self.packet_rx.recv() => self.handle_packet(packet),
                     Some(msg) = self.ui_message_rx.recv() => self.handle_ui_msg(msg),
+                    Some(error) = self.capture_failed_rx.recv() => self.handle_capture_failed(error),
+                    _ = tick.tick(), if self.follow.is_some() => self.follow_tick(Instant::now()),
                 }
+        }
+    }
+
+    fn handle_capture_failed(&mut self, error: String) {
+        tracing::error!("Capture ended: {error}");
+        self.capture_cancel_token = None;
+        self.app_state.update_capturing_state(false);
+        if let Some(follow) = &mut self.follow {
+            follow.on_capture_failed(error, Instant::now());
+        }
+    }
+
+    fn follow_tick(&mut self, now: Instant) {
+        let Some(follow) = &mut self.follow else {
+            return;
+        };
+        if follow.export_due(now) {
+            // Always the full stash, whatever is chosen in the window for manual exports.
+            let settings = SavedAppState::default().export_settings;
+            match self.player_data.export_genshin_optimizer(&settings) {
+                Ok(good) => follow.export(good),
+                Err(e) => tracing::error!("unattended export: {e}"),
+            }
+        }
+        let retry = follow.take_capture_retry(now);
+        follow.tick(now);
+        if retry && self.capture_cancel_token.is_none() {
+            self.handle_ui_msg(Message::StartCapture);
         }
     }
 
@@ -108,11 +157,17 @@ impl Monitor {
 
                 // Spawn capture task.
                 let cancel_token = CancellationToken::new();
-                tokio::spawn(capture_task(
+                let capture = capture_task(
                     cancel_token.clone(),
                     self.packet_tx.clone(),
                     self.capture_backend,
-                ));
+                );
+                let failed_tx = self.capture_failed_tx.clone();
+                tokio::spawn(async move {
+                    if let Err(e) = capture.await {
+                        let _ = failed_tx.send(e.to_string());
+                    }
+                });
                 self.capture_cancel_token = Some(cancel_token);
                 self.app_state.update_capturing_state(true);
             }
@@ -132,7 +187,13 @@ impl Monitor {
     }
 
     fn handle_packet(&mut self, packet: Vec<u8>) {
-        let Some(GamePacket::Commands(commands)) = self.sniffer.receive_packet(packet) else {
+        let Some(packet) = self.sniffer.receive_packet(packet) else {
+            return;
+        };
+        if let Some(follow) = &mut self.follow {
+            follow.on_packet(&packet, Instant::now());
+        }
+        let GamePacket::Commands(commands) = packet else {
             return;
         };
 
@@ -153,11 +214,17 @@ impl Monitor {
                 tracing::info!("Found item packet with {} items", items.len());
                 self.player_data.process_items(&items);
                 updated.items_updated = Some(Instant::now());
+                if let Some(follow) = &mut self.follow {
+                    follow.on_items(Instant::now());
+                }
                 has_new_data = true;
             } else if let Some(avatars) = matches_avatar_packet(&command) {
                 tracing::info!("Found avatar packet with {} avatars", avatars.len());
                 self.player_data.process_characters(&avatars);
                 updated.characters_updated = Some(Instant::now());
+                if let Some(follow) = &mut self.follow {
+                    follow.on_characters(Instant::now());
+                }
                 has_new_data = true;
             } else if let Some(achievements) = matches_achievement_packet(&command) {
                 tracing::info!(
@@ -204,6 +271,10 @@ async fn capture_task(
         );
         let packet = match packet {
             Ok(packet) => packet,
+            // Every device is gone (sleep, network change): asking again would spin forever.
+            Err(e @ (CaptureError::CaptureClosed | CaptureError::ChannelClosed)) => {
+                return Err(anyhow!("{e}"));
+            }
             Err(e) => {
                 tracing::error!("Error receiving packet: {e}");
                 continue;

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use anime_game_data::{AnimeGameData, Property, SkillType};
 use anyhow::Result;
@@ -77,7 +77,7 @@ impl PlayerData {
             characters: Vec::new(),
             artifacts: Vec::new(),
             weapons: Vec::new(),
-            materials: HashMap::new(),
+            materials: BTreeMap::new(),
         };
 
         if settings.include_characters {
@@ -333,7 +333,7 @@ impl PlayerData {
             .collect()
     }
 
-    pub fn export_genshin_optimizer_materials(&self) -> HashMap<String, u32> {
+    pub fn export_genshin_optimizer_materials(&self) -> BTreeMap<String, u32> {
         self.items
             .iter()
             .filter_map(|item| {

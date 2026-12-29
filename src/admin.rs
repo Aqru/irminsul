@@ -41,7 +41,12 @@ pub fn ensure_admin() {
     use windows::Win32::UI::WindowsAndMessaging::{GW_OWNER, GetWindow, SW_SHOWNORMAL};
     use windows::core::{PCWSTR, w};
 
-    let args_str = env::args().skip(1).collect::<Vec<_>>().join(" ");
+    // Quoted: a folder in the arguments may have spaces in it.
+    let args_str = env::args()
+        .skip(1)
+        .map(|arg| format!("\"{arg}\""))
+        .collect::<Vec<_>>()
+        .join(" ");
 
     let exe_path = env::current_exe()
         .expect("Failed to get current exe")
