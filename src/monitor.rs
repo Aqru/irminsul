@@ -116,7 +116,7 @@ impl Monitor {
         loop {
             #[rustfmt::skip]
                 tokio::select! {
-                    Some(packet) = self.packet_rx.recv() => self.handle_packet(packet),
+                    Some(packet) = self.packet_rx.recv() => self.handle_packet(packet, Instant::now()),
                     Some(msg) = self.ui_message_rx.recv() => self.handle_ui_msg(msg),
                     Some(error) = self.capture_failed_rx.recv() => self.handle_capture_failed(error),
                     _ = tick.tick(), if self.follow.is_some() => self.follow_tick(Instant::now()),
@@ -134,7 +134,7 @@ impl Monitor {
         }
     }
 
-    fn follow_tick(&mut self, now: Instant) {
+    pub(crate) fn follow_tick(&mut self, now: Instant) {
         let Some(follow) = &mut self.follow else {
             return;
         };
@@ -195,16 +195,16 @@ impl Monitor {
         }
     }
 
-    fn handle_packet(&mut self, packet: Vec<u8>) {
+    pub(crate) fn handle_packet(&mut self, packet: Vec<u8>, now: Instant) {
         let from_server = from_server(&packet, PORT_RANGE);
         if let Some(follow) = &mut self.follow {
-            follow.on_traffic(Instant::now());
+            follow.on_traffic(now);
         }
         let Some(packet) = self.decoder.receive(packet) else {
             return;
         };
         if let Some(follow) = &mut self.follow {
-            follow.on_packet(&packet, Instant::now());
+            follow.on_packet(&packet, now);
             if matches!(
                 packet,
                 GamePacket::Connection(ConnectionPacket::HandshakeRequested)
@@ -234,7 +234,7 @@ impl Monitor {
                 self.player_data.process_items(&items);
                 updated.items_updated = Some(Instant::now());
                 if let Some(follow) = &mut self.follow {
-                    follow.on_items(Instant::now());
+                    follow.on_items(now);
                     if follow.has_snapshot() {
                         follow.on_account(self.live.on_snapshot(&self.player_data));
                     }
@@ -245,7 +245,7 @@ impl Monitor {
                 self.player_data.process_characters(&avatars);
                 updated.characters_updated = Some(Instant::now());
                 if let Some(follow) = &mut self.follow {
-                    follow.on_characters(Instant::now());
+                    follow.on_characters(now);
                     if follow.has_snapshot() {
                         follow.on_account(self.live.on_snapshot(&self.player_data));
                     }
@@ -262,11 +262,9 @@ impl Monitor {
             } else if from_server
                 && let Some(follow) = &mut self.follow
                 && follow.has_snapshot()
+                && self.live.on_command(&mut self.player_data, &command, now) == Outcome::Changed
             {
-                let now = Instant::now();
-                if self.live.on_command(&mut self.player_data, &command, now) == Outcome::Changed {
-                    follow.on_change(now);
-                }
+                follow.on_change(now);
             }
         }
 
@@ -355,7 +353,7 @@ fn log_command(command: &GameCommand) -> Result<()> {
     Ok(())
 }
 
-fn load_keys() -> Result<HashMap<u16, Vec<u8>>> {
+pub(crate) fn load_keys() -> Result<HashMap<u16, Vec<u8>>> {
     let keys: HashMap<u16, String> = serde_json::from_slice(include_bytes!("../keys/gi.json"))?;
 
     keys.iter()
