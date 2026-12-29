@@ -14,6 +14,8 @@ use auto_artifactarium::{ConnectionPacket, GamePacket};
 use chrono::Utc;
 use serde::Serialize;
 
+use crate::quiet::{Repeats, before};
+
 /// The dashboard looks for this text in the exe: an older build would exit on an unknown flag.
 const MARKER: &str = "genshin-lab unattended export v1";
 
@@ -38,6 +40,8 @@ const UNREADABLE_PACKETS: u32 = 300;
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(120);
 const HEARTBEAT: Duration = Duration::from_secs(10);
 const CAPTURE_RETRY: Duration = Duration::from_secs(10);
+/// A capture that has started may end at once, again and again. After this time it works.
+const CAPTURE_WORKS: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -96,6 +100,9 @@ pub struct Follow {
 
     status_at: Option<Instant>,
     retry_capture_at: Option<Instant>,
+    /// The capture has failed and is started again, but does not count as working yet.
+    retried_capture_at: Option<Instant>,
+    said: Repeats,
 }
 
 impl Follow {
@@ -119,12 +126,17 @@ impl Follow {
             logged_in_at: None,
             status_at: None,
             retry_capture_at: None,
+            retried_capture_at: None,
+            said: Repeats::default(),
         })
     }
 
     fn enter(&mut self, phase: Phase) {
         if self.phase != phase {
-            tracing::info!("unattended export: {:?} -> {phase:?}", self.phase);
+            // A failed capture goes there and back at every try and has its own line.
+            if self.phase != Phase::CaptureFailed && phase != Phase::CaptureFailed {
+                tracing::info!("unattended export: {:?} -> {phase:?}", self.phase);
+            }
             self.phase = phase;
             self.status_at = None;
         }
@@ -218,10 +230,13 @@ impl Follow {
     pub fn export(&mut self, good: String) {
         if self.last_export.as_ref() != Some(&good) {
             if let Err(e) = replace(&self.dir.join(EXPORT_FILE), good.as_bytes()) {
-                tracing::error!("unattended export: can't write the stash: {e}");
+                self.on_export_failed(&format!("can't write the stash: {e}"));
                 return;
             }
             self.last_export = Some(good);
+        }
+        if let Some(silent) = self.said.over("export") {
+            tracing::info!("unattended export: works again{}", before(silent));
         }
         self.changed_at = None;
         self.saved_at = Some(Utc::now().timestamp_millis());
@@ -230,7 +245,18 @@ impl Follow {
         self.enter(Phase::Saved);
     }
 
+    /// It is tried again every second.
+    pub fn on_export_failed(&mut self, error: &str) {
+        if let Some(silent) = self.said.news("export", error) {
+            tracing::error!("unattended export: {error}{}", before(silent));
+        }
+    }
+
     pub fn on_capture_failed(&mut self, error: String, now: Instant) {
+        if let Some(silent) = self.said.news("capture", &error) {
+            tracing::error!("Capture ended: {error}{}", before(silent));
+        }
+        self.retried_capture_at = None;
         self.error = Some(error);
         self.retry_capture_at = Some(now + CAPTURE_RETRY);
         self.status_at = None;
@@ -242,12 +268,18 @@ impl Follow {
         let due = self.retry_capture_at.is_some_and(|at| now >= at);
         if due {
             self.retry_capture_at = None;
+            self.retried_capture_at = Some(now);
             self.login_at = None;
             self.unreadable_packets = 0;
             self.error = None;
             self.enter(Phase::Waiting);
         }
         due
+    }
+
+    /// The capture that starts now is one more try after a failure.
+    pub fn is_retrying(&self) -> bool {
+        self.retried_capture_at.is_some()
     }
 
     /// Once a second.
@@ -260,6 +292,15 @@ impl Follow {
             self.enter(Phase::Unreadable);
         }
         if self
+            .retried_capture_at
+            .is_some_and(|at| now.duration_since(at) >= CAPTURE_WORKS)
+        {
+            self.retried_capture_at = None;
+            if let Some(silent) = self.said.over("capture") {
+                tracing::info!("Capture works again{}", before(silent));
+            }
+        }
+        if self
             .status_at
             .is_none_or(|at| now.duration_since(at) >= HEARTBEAT)
         {
@@ -268,7 +309,7 @@ impl Follow {
         }
     }
 
-    fn write_status(&self) {
+    fn write_status(&mut self) {
         let status = Status {
             format: 1,
             phase: self.phase,
@@ -283,8 +324,20 @@ impl Follow {
         let written = serde_json::to_vec(&status)
             .map_err(io::Error::from)
             .and_then(|json| replace(&self.dir.join(STATUS_FILE), &json));
-        if let Err(e) = written {
-            tracing::warn!("unattended export: can't write the status: {e}");
+        match written {
+            Ok(()) => {
+                if let Some(silent @ 1..) = self.said.over("status") {
+                    let before = before(silent);
+                    tracing::info!("unattended export: the status is written again{before}");
+                }
+            }
+            Err(e) => {
+                let e = e.to_string();
+                if let Some(silent) = self.said.news("status", &e) {
+                    let before = before(silent);
+                    tracing::warn!("unattended export: can't write the status: {e}{before}");
+                }
+            }
         }
     }
 }
@@ -487,5 +540,82 @@ mod tests {
         assert!(!f.take_capture_retry(t));
         assert!(f.take_capture_retry(t + CAPTURE_RETRY));
         assert!(!f.take_capture_retry(t + CAPTURE_RETRY), "once");
+    }
+
+    /// What `work` writes to the log.
+    fn logged(work: impl FnOnce()) -> String {
+        #[derive(Clone, Default)]
+        struct Log(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+        impl io::Write for Log {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                self.0.lock().unwrap().write(bytes)
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let log = Log::default();
+        let writer = log.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish();
+        tracing::subscriber::with_default(subscriber, work);
+        let bytes = log.0.lock().unwrap().clone();
+        String::from_utf8(bytes).unwrap()
+    }
+
+    #[test]
+    fn a_day_without_a_capture_is_a_few_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut f = Follow::new(dir.path().into()).unwrap();
+        let start = Instant::now();
+        let mut t = start;
+        let log = logged(|| {
+            // Half a day it can't start, then it starts and ends after 20 seconds.
+            for lives in [Duration::ZERO, Duration::from_secs(20)] {
+                for _ in 0..2000 {
+                    f.on_capture_failed("no device".into(), t);
+                    f.tick(t);
+                    t += CAPTURE_RETRY;
+                    assert!(f.take_capture_retry(t), "still tried every time");
+                    assert!(f.is_retrying());
+                    f.tick(t);
+                    assert_eq!(status(dir.path())["phase"], "waiting");
+                    t += lives;
+                    f.tick(t);
+                }
+            }
+            f.on_capture_failed("another error".into(), t);
+            assert!(f.take_capture_retry(t + CAPTURE_RETRY));
+            f.tick(t + CAPTURE_RETRY + CAPTURE_WORKS);
+            assert!(!f.is_retrying());
+            f.on_capture_failed("another error".into(), t);
+        });
+        let lines: Vec<_> = log.lines().collect();
+        assert_eq!(lines.len(), 4, "{log}");
+        assert!(lines[0].ends_with("Capture ended: no device"));
+        assert!(lines[1].contains("another error (the previous one was repeated 3999 more times)"));
+        assert!(lines[2].ends_with("Capture works again"));
+        assert!(lines[3].ends_with("Capture ended: another error"));
+    }
+
+    #[test]
+    fn a_stash_that_cannot_be_written_is_said_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut f = Follow::new(dir.path().into()).unwrap();
+        // A folder in the place of the file.
+        let blocked = dir.path().join(EXPORT_FILE);
+        fs::create_dir(&blocked).unwrap();
+        let log = logged(|| {
+            for _ in 0..100 {
+                f.export("a".into());
+            }
+            fs::remove_dir(&blocked).unwrap();
+            f.export("a".into());
+        });
+        assert_eq!(log.matches("can't write the stash").count(), 1, "{log}");
+        assert!(log.contains("works again (the previous one was repeated 99 more times)"));
+        assert_eq!(fs::read_to_string(&blocked).unwrap(), "a");
     }
 }

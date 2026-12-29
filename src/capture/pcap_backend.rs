@@ -4,6 +4,7 @@ use pcap::{Active, Capture, ConnectionStatus, Device};
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 
 use crate::capture::{CaptureBackend, CaptureError, PORT_RANGE, Result};
+use crate::quiet;
 
 pub struct PcapBackend {
     packet_rx: UnboundedReceiver<Result<Vec<u8>>>,
@@ -29,15 +30,20 @@ impl PcapBackend {
             error: e.into(),
         })?;
 
-        tracing::info!("Found {} available devices", devices.len());
-        for (i, device) in devices.iter().enumerate() {
-            tracing::info!(
-                "Available device {}/{}: {}, details: {:?}",
-                i + 1,
-                devices.len(),
-                PcapBackend::get_device_identifier(device),
-                device
-            );
+        // genshin-lab: a failed capture is tried again and again, the list is said when it changes.
+        let list = format!("{devices:?}");
+        let list_is_new = quiet::capture().news("devices", &list).is_some();
+        if list_is_new {
+            tracing::info!("Found {} available devices", devices.len());
+            for (i, device) in devices.iter().enumerate() {
+                tracing::info!(
+                    "Available device {}/{}: {}, details: {:?}",
+                    i + 1,
+                    devices.len(),
+                    PcapBackend::get_device_identifier(device),
+                    device
+                );
+            }
         }
 
         // 2. Try to set up capture on all of them (we expect some of them to fail)
@@ -46,10 +52,12 @@ impl PcapBackend {
 
         for device in devices {
             if !Self::should_capture_on_device(&device) {
-                tracing::info!(
-                    "Excluded device {} from capture",
-                    PcapBackend::get_device_identifier(&device)
-                );
+                if list_is_new {
+                    tracing::info!(
+                        "Excluded device {} from capture",
+                        PcapBackend::get_device_identifier(&device)
+                    );
+                }
                 continue;
             }
 
@@ -71,14 +79,18 @@ impl PcapBackend {
             });
         }
 
-        tracing::info!("Capturing on {} devices:", successful_captures.len());
-        for (i, (device_identifier, _)) in successful_captures.iter().enumerate() {
-            tracing::info!(
-                "Capture device {}/{}: {}",
-                i + 1,
-                successful_captures.len(),
-                device_identifier
-            );
+        let names: Vec<_> = successful_captures.iter().map(|(name, _)| name).collect();
+        let names = format!("{names:?}");
+        if quiet::capture().news("capturing on", &names).is_some() {
+            tracing::info!("Capturing on {} devices:", successful_captures.len());
+            for (i, (device_identifier, _)) in successful_captures.iter().enumerate() {
+                tracing::info!(
+                    "Capture device {}/{}: {}",
+                    i + 1,
+                    successful_captures.len(),
+                    device_identifier
+                );
+            }
         }
 
         // 4. Set up packet loops for each successful capture
@@ -123,9 +135,13 @@ impl PcapBackend {
         device_identifier: String,
     ) {
         let mut has_captured = false;
+        let about = format!("packet loop {device_identifier}");
         loop {
             match capture.next_packet() {
                 Ok(packet) => {
+                    if !has_captured {
+                        quiet::capture().over(&about);
+                    }
                     has_captured = true;
                     if packet_tx.send(Ok(packet.data.to_vec())).is_err() {
                         // If the `PcapBackend` is dropped, the receiver side will be dropped, and
@@ -144,12 +160,16 @@ impl PcapBackend {
                     continue;
                 }
                 Err(err) => {
-                    tracing::info!(
-                        "Packet loop for device {} ending (has_captured: {}): capture error: {}",
-                        device_identifier,
-                        has_captured,
-                        err
-                    );
+                    let news = quiet::capture().news(&about, &err.to_string());
+                    if let Some(silent) = news {
+                        tracing::info!(
+                            "Packet loop for device {} ending (has_captured: {}): capture error: {}{}",
+                            device_identifier,
+                            has_captured,
+                            err,
+                            quiet::before(silent)
+                        );
+                    }
                     let _ = packet_tx.send(Err(CaptureError::Capture {
                         has_captured,
                         error: err.into(),

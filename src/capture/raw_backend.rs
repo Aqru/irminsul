@@ -24,6 +24,7 @@ use windows::Win32::Networking::WinSock::{
 };
 
 use crate::capture::{CaptureBackend, CaptureError, Result, is_game};
+use crate::quiet;
 
 /// Everything that reaches the IP level, the card is not switched to promiscuous mode.
 const RCVALL_IPLEVEL: u32 = 3;
@@ -126,7 +127,9 @@ fn open(address: Ipv4Addr) -> anyhow::Result<Raw> {
 }
 
 /// Reads one card until told to [`stop`](AtomicBool), then sets it itself: the card is not read any more.
-fn read(raw: Raw, stop: &AtomicBool, packets: &Packets) {
+fn read(raw: Raw, address: Ipv4Addr, stop: &AtomicBool, packets: &Packets) {
+    let about = format!("raw read {address}");
+    let mut has_read = false;
     let mut buffer = vec![0u8; 65_536];
     while !stop.load(Ordering::Relaxed) && !packets.is_closed() {
         let size = unsafe { recv(raw.0, &mut buffer, Default::default()) };
@@ -134,12 +137,20 @@ fn read(raw: Raw, stop: &AtomicBool, packets: &Packets) {
             Ok(size) => {
                 let ip = &buffer[..size];
                 if is_game(ip) {
+                    if !has_read {
+                        has_read = true;
+                        quiet::capture().over(&about);
+                    }
                     let _ = packets.send(Ok([&ETHERNET, ip].concat()));
                 }
             }
             Err(_) if unsafe { WSAGetLastError() } == WSAETIMEDOUT => (),
             Err(_) => {
-                tracing::info!("{}", failed("a network card is not read any more"));
+                let e = failed("a network card is not read any more").to_string();
+                let news = quiet::capture().news(&about, &e);
+                if let Some(silent) = news {
+                    tracing::info!("{e}{}", quiet::before(silent));
+                }
                 break;
             }
         }
@@ -151,7 +162,6 @@ fn read(raw: Raw, stop: &AtomicBool, packets: &Packets) {
 #[derive(Default)]
 struct Cards {
     open: HashMap<Ipv4Addr, Arc<AtomicBool>>,
-    /// Said in the log once, not every [`LOOK_AGAIN`].
     refused: HashMap<Ipv4Addr, String>,
 }
 
@@ -175,16 +185,25 @@ impl Cards {
                     let stop = Arc::new(AtomicBool::new(false));
                     self.refused.remove(&address);
                     self.open.insert(address, stop.clone());
-                    tracing::info!("raw socket: {} network cards are read", self.open.len());
+                    let refusals = quiet::capture().over(&format!("raw refused {address}"));
+                    let first = quiet::capture().news(&format!("raw open {address}"), "");
+                    if refusals.is_some() || first.is_some() {
+                        let before = quiet::before(refusals.unwrap_or(0));
+                        let count = self.open.len();
+                        tracing::info!("raw socket: {count} network cards are read{before}");
+                    }
                     let packets = packets.clone();
-                    thread::spawn(move || read(raw, &stop, &packets));
+                    thread::spawn(move || read(raw, address, &stop, &packets));
                 }
                 Err(e) => {
                     let e = e.to_string();
-                    if self.refused.get(&address) != Some(&e) {
-                        tracing::info!("raw socket: a network card is not read: {e}");
-                        self.refused.insert(address, e);
+                    // Said once, not every [`LOOK_AGAIN`]. The address itself stays out of the log.
+                    let news = quiet::capture().news(&format!("raw refused {address}"), &e);
+                    if let Some(silent) = news {
+                        let before = quiet::before(silent);
+                        tracing::info!("raw socket: a network card is not read: {e}{before}");
                     }
+                    self.refused.insert(address, e);
                 }
             }
         }
@@ -220,11 +239,15 @@ impl RawBackend {
                 thread::sleep(LOOK_AGAIN);
                 let Err(e) = cards.look(&packets) else {
                     failures = 0;
+                    quiet::capture().over("raw");
                     continue;
                 };
                 failures += 1;
                 if failures == GIVE_UP {
-                    tracing::error!("raw socket: {e}");
+                    let news = quiet::capture().news("raw", &e.to_string());
+                    if let Some(silent) = news {
+                        tracing::error!("raw socket: {e}{}", quiet::before(silent));
+                    }
                     let _ = packets.send(Err(CaptureError::CaptureClosed));
                     break;
                 }
