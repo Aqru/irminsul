@@ -200,10 +200,22 @@ impl IrminsulApp {
             Default::default()
         };
 
-        tracing_reload_handle.set_filter(saved_state.tracing_level.get_filter());
+        tracing_reload_handle.set_filter(
+            if unattended && saved_state.tracing_level == TracingLevel::Default {
+                // Without the login every single packet is an error of the decoder: gigabytes in a long
+                // game. The status says it once.
+                "warn,auto_artifactarium=off,irminsul=info"
+            } else {
+                saved_state.tracing_level.get_filter()
+            },
+        );
         let (log_packets_tx, log_packets_rx) = watch::channel(saved_state.log_raw_packets);
-        let (ui_message_tx, state_rx, wish_url_rx) =
-            start_async_runtime(cc.egui_ctx.clone(), log_packets_rx, capture_backend, export_dir);
+        let (ui_message_tx, state_rx, wish_url_rx) = start_async_runtime(
+            cc.egui_ctx.clone(),
+            log_packets_rx,
+            capture_backend,
+            export_dir,
+        );
 
         // In unattended mode the monitor starts the capture itself.
         if saved_state.auto_start_capture && !unattended {
@@ -534,7 +546,7 @@ impl IrminsulApp {
         }
         if self.unattended {
             ui.label("genshin-lab: склад сохраняется сам");
-            ui.label("после каждого входа в игру");
+            ui.label("после входа и по ходу игры");
             ui.separator();
         }
         self.capture_ui(ui, app_state);

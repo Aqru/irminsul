@@ -19,6 +19,7 @@ mod app;
 mod capture;
 mod follow;
 mod good;
+mod live;
 mod monitor;
 mod player_data;
 mod update;
