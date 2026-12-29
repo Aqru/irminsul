@@ -202,9 +202,7 @@ impl IrminsulApp {
 
         tracing_reload_handle.set_filter(
             if unattended && saved_state.tracing_level == TracingLevel::Default {
-                // Without the login every single packet is an error of the decoder: gigabytes in a long
-                // game. The status says it once.
-                "warn,auto_artifactarium=off,irminsul=info"
+                crate::follow::LOG_FILTER
             } else {
                 saved_state.tracing_level.get_filter()
             },

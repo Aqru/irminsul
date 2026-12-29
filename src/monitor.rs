@@ -230,7 +230,7 @@ impl Monitor {
                 if let Some(follow) = &mut self.follow {
                     follow.on_items(Instant::now());
                     if follow.has_snapshot() {
-                        self.live.on_snapshot(&self.player_data);
+                        follow.on_account(self.live.on_snapshot(&self.player_data));
                     }
                 }
                 has_new_data = true;
@@ -241,7 +241,7 @@ impl Monitor {
                 if let Some(follow) = &mut self.follow {
                     follow.on_characters(Instant::now());
                     if follow.has_snapshot() {
-                        self.live.on_snapshot(&self.player_data);
+                        follow.on_account(self.live.on_snapshot(&self.player_data));
                     }
                 }
                 has_new_data = true;
