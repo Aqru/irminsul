@@ -24,6 +24,9 @@ use crate::{
     open_log_dir, wish,
 };
 
+/// genshin-lab: this is a modified version, and an update would replace it with the official build.
+const OFFERS_UPDATES: bool = false;
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct SavedAppState {
     pub(crate) export_settings: ExportSettings,
@@ -134,7 +137,7 @@ fn start_async_runtime(
             // Before starting the monitor, check for updates if not in debug mode
             // Not in unattended mode: nobody is there to answer, and the official build has no
             // unattended mode.
-            if export_dir.is_none() {
+            if OFFERS_UPDATES && export_dir.is_none() {
                 tracing::info!("Checking for update");
                 if let Err(e) = check_for_app_update(&state_tx, &mut ui_message_rx).await {
                     tracing::error!("error checking for update: {e}");
