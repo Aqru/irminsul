@@ -1,4 +1,4 @@
-//! One fight, one file (ADR-0021). Without anything that says whose it is: no UID, no names, no
+//! One fight, one file. Without anything that says whose it is: no UID, no names, no
 //! numbers of things or entities. Somebody else's character is only an ally.
 
 use std::collections::BTreeMap;
