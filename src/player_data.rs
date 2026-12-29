@@ -5,6 +5,7 @@ use anyhow::Result;
 pub use auto_artifactarium::Achievement;
 pub use auto_artifactarium::r#gen::protos::{AvatarInfo, Item};
 use indexmap::IndexMap;
+use protobuf::UnknownValueRef;
 use serde::{Deserialize, Serialize};
 
 use crate::good::{self, fake_uninitialized_4th_line};
@@ -37,6 +38,43 @@ pub struct PlayerData {
     pub(crate) items: Vec<Item>,
 
     pub(crate) character_equip_guid_map: HashMap<u64, u32>,
+}
+
+/// The quest that makes this character stronger is done ("Witch's Homework", "Witch's Revelation").
+///
+/// It comes as a passive of its own (585101 for Yae Miko, avatar 10000058) in a list our protobuf
+/// schema does not name. Field numbers change between game versions, so it is found by its value.
+fn quest_upgrade_done(avatar: &AvatarInfo) -> bool {
+    let passive = u64::from(avatar.avatar_id % 1000) * 10_000 + 5101;
+    avatar
+        .special_fields
+        .unknown_fields()
+        .iter()
+        .any(|(_, value)| match value {
+            UnknownValueRef::Varint(id) => id == passive,
+            UnknownValueRef::LengthDelimited(ids) => {
+                varints(ids).is_some_and(|ids| ids.contains(&passive))
+            }
+            _ => false,
+        })
+}
+
+/// A packed list of numbers; None when the bytes are something else.
+fn varints(bytes: &[u8]) -> Option<Vec<u64>> {
+    let mut numbers = Vec::new();
+    let (mut number, mut shift) = (0u64, 0);
+    for byte in bytes {
+        if shift > 63 {
+            return None;
+        }
+        number |= u64::from(byte & 0x7f) << shift;
+        shift += 7;
+        if byte & 0x80 == 0 {
+            numbers.push(number);
+            (number, shift) = (0, 0);
+        }
+    }
+    (shift == 0).then_some(numbers)
 }
 
 impl PlayerData {
@@ -119,6 +157,8 @@ impl PlayerData {
         .filter_map(Result::ok)
         .collect();
 
+        let quests_known = self.characters.iter().any(quest_upgrade_done);
+
         self.characters
             .iter()
             .filter_map(|character| {
@@ -167,12 +207,23 @@ impl PlayerData {
                     key.push_str(element.as_ref());
                 }
 
+                // The game leaves an empty list out, so "no list" means "not done" only when somebody
+                // has one. The Traveler's was never seen, so nothing is claimed about them.
+                let quest_upgrade = if quest_upgrade_done(character) {
+                    Some(true)
+                } else if quests_known && !key.starts_with(good::TRAVELER_KEY) {
+                    Some(false)
+                } else {
+                    None
+                };
+
                 Some(good::Character {
                     key,
                     level,
                     constellation,
                     ascension,
                     talent: good::TalentLevel { auto, skill, burst },
+                    quest_upgrade,
                 })
             })
             .collect()
@@ -346,5 +397,89 @@ impl PlayerData {
                 Some((good::to_good_key(name), material.count))
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use auto_artifactarium::r#gen::protos::PropValue;
+
+    use super::*;
+
+    fn avatar(id: u32, unknown: &[(u32, &[u8])]) -> AvatarInfo {
+        let mut avatar = AvatarInfo::new();
+        avatar.avatar_id = id;
+        for (field, bytes) in unknown {
+            avatar
+                .special_fields
+                .mut_unknown_fields()
+                .add_length_delimited(*field, bytes.to_vec());
+        }
+        avatar
+    }
+
+    #[test]
+    fn quest_upgrade_is_found_by_its_passive() {
+        // 585101 as a varint.
+        let list: &[u8] = &[0x8d, 0xdb, 0x23];
+        assert!(quest_upgrade_done(&avatar(
+            10000058,
+            &[(3000, b"text"), (33, list)]
+        )));
+        assert!(
+            !quest_upgrade_done(&avatar(10000035, &[(33, list)])),
+            "somebody else's"
+        );
+        assert!(!quest_upgrade_done(&avatar(10000058, &[])));
+        assert_eq!(varints(&[0x8d, 0xdb]), None, "cut in the middle");
+    }
+
+    #[test]
+    fn a_missing_list_means_not_done_only_when_somebody_has_one() {
+        fn exported(avatars: &[AvatarInfo]) -> Vec<(String, Option<bool>)> {
+            let db: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/game_data.gz"));
+            let db = AnimeGameData::new_from_reader(flate2::read::GzDecoder::new(db)).unwrap();
+            let mut data = PlayerData::new(db);
+            let mut avatars = avatars.to_vec();
+            for avatar in &mut avatars {
+                avatar.avatar_type = 1;
+                for (prop, val) in [(4001, 90), (1002, 6)] {
+                    let mut value = PropValue::new();
+                    value.val = val;
+                    avatar.prop_map.insert(prop, value);
+                }
+            }
+            data.process_characters(&avatars);
+            let settings = ExportSettings {
+                include_characters: true,
+                include_artifacts: false,
+                include_weapons: false,
+                include_materials: false,
+                fake_initialize_4th_line: false,
+                min_character_level: 0,
+                min_character_ascension: 0,
+                min_character_constellation: 0,
+                min_artifact_level: 0,
+                min_artifact_rarity: 0,
+                min_weapon_level: 0,
+                min_weapon_refinement: 0,
+                min_weapon_ascension: 0,
+                min_weapon_rarity: 0,
+            };
+            data.export_genshin_optimizer_characters(&settings)
+                .into_iter()
+                .map(|c| (c.key, c.quest_upgrade))
+                .collect()
+        }
+        let list: &[u8] = &[0x8d, 0xdb, 0x23];
+        let (yae, qiqi) = (avatar(10000058, &[(33, list)]), avatar(10000035, &[]));
+        assert_eq!(
+            exported(&[yae, qiqi.clone()]),
+            [
+                ("YaeMiko".to_string(), Some(true)),
+                ("Qiqi".to_string(), Some(false))
+            ]
+        );
+        assert_eq!(exported(&[qiqi]), [("Qiqi".to_string(), None)]);
     }
 }

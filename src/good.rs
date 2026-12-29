@@ -53,6 +53,9 @@ pub struct Character {
     pub constellation: u32,
     pub ascension: u32,
     pub talent: TalentLevel,
+    /// Not in GOOD: the quest that makes this character stronger is done. Absent: unknown.
+    #[serde(rename = "questUpgrade", skip_serializing_if = "Option::is_none")]
+    pub quest_upgrade: Option<bool>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

@@ -2286,6 +2286,7 @@ dependencies = [
  "open",
  "pcap",
  "pktmon",
+ "protobuf",
  "regex",
  "reqwest",
  "self_update",
