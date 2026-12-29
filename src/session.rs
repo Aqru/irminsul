@@ -1,0 +1,287 @@
+//! genshin-lab: a whole session of the game, from network packets to the file with the stash.
+//!
+//! The traffic is made here the way the server makes it: UDP, KCP with the four extra bytes of the
+//! game, both keys. A recording of the real game would have the keys and the stash of a real account.
+
+use std::fs;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use serde_json::Value;
+use tokio::sync::{mpsc, watch};
+
+use crate::AppState;
+use crate::capture::BackendType;
+use crate::follow::{EXPORT_FILE, STATUS_FILE};
+use crate::live::tests::{AYAKA, AYAKA_GUID, DILUC, DILUC_GUID, Game, Msg, m};
+use crate::monitor::{Monitor, load_keys};
+
+/// Any of the keys in keys/gi.json.
+const FIRST_KEY: u16 = 13980;
+/// The time in the header of the packet with the key: the client makes its half of the key from it.
+const SENT_MS: u64 = 1_700_000_000_000;
+/// The server's half of the key, 0x0123456789abcdef, encrypted for private_key_4 of the library.
+const SERVER_SEED: &str = "RyGjoXzae8TOPs/isIjo72hQ3SB2FbDS0+1aIYXbWrLk9mOULZ8uhHK37y0J8IuRNphSpyorsrv0RlpbtNXgnsJk/kNjIcaaiDMhC3D2dN1AbPE4mzk1ZKISSmQDRL5LRKM9/Qvn7NeCP9ZnH4qBpkqiSq9Vt/mLXv/nBi164utJNRE0J1Ucab4K0yoV1mTQmggDEshqmMK0qQyqT8qaBn3X3Yor6bpiJugsjYzErAG5I6FjDNRsiqFv+WEtLg4H9PaWxk4gX9QTBIY1UXgDeffFhXSXSkTl4P8QhzMi/yqqKEEH4e3+AFEnsHX3skqP11ettx53WkuEJoCcBbOJfA==";
+/// Both halves together.
+const SESSION_SEED: u64 = 0xf72e_480a_65b1_d5ef;
+
+/// Mersenne Twister, 64 bits: the first `count` numbers.
+fn twister(seed: u64, count: usize) -> Vec<u64> {
+    const N: usize = 312;
+    let mut state = vec![seed];
+    for i in 1..N {
+        let last = state[i - 1];
+        let next = (last ^ (last >> 62)).wrapping_mul(6_364_136_223_846_793_005);
+        state.push(next.wrapping_add(i as u64));
+    }
+    for i in N..N + count {
+        let x = (state[i - N] & !0x7fff_ffff) | (state[i - N + 1] & 0x7fff_ffff);
+        let odd = if x & 1 == 1 { 0xb502_6f5a_a966_19e9 } else { 0 };
+        state.push(state[i - N + 156] ^ (x >> 1) ^ odd);
+    }
+    let numbers = state[N..].iter().map(|&(mut x)| {
+        x ^= (x >> 29) & 0x5555_5555_5555_5555;
+        x ^= (x << 17) & 0x71d6_7fff_eda6_0000;
+        x ^= (x << 37) & 0xfff7_eee0_0000_0000;
+        x ^ (x >> 43)
+    });
+    numbers.collect()
+}
+
+fn session_key() -> Vec<u8> {
+    let numbers = twister(twister(SESSION_SEED, 1)[0], 513);
+    numbers[1..].iter().flat_map(|n| n.to_be_bytes()).collect()
+}
+
+fn udp(payload: &[u8]) -> Vec<u8> {
+    let size = 8 + payload.len() as u16;
+    let mut packet = vec![0; 12];
+    packet.extend([0x08, 0x00, 0x45, 0]);
+    packet.extend((20 + size).to_be_bytes());
+    packet.extend([0, 0, 0, 0, 64, 17, 0, 0, 10, 0, 0, 1, 10, 0, 0, 2]);
+    packet.extend(22101u16.to_be_bytes());
+    packet.extend(50000u16.to_be_bytes());
+    packet.extend(size.to_be_bytes());
+    packet.extend([0, 0]);
+    packet.extend(payload);
+    packet
+}
+
+/// The server's side of one connection.
+struct Server {
+    key: Vec<u8>,
+    next: u32,
+}
+
+impl Server {
+    fn new() -> Self {
+        let key = load_keys().unwrap()[&FIRST_KEY].clone();
+        Self { key, next: 0 }
+    }
+
+    fn handshake() -> Vec<u8> {
+        let mut payload = [0; 20];
+        payload[3] = 0xff;
+        udp(&payload)
+    }
+
+    /// From here on everything is encrypted with the key of the session.
+    fn token(&mut self) -> Vec<Vec<u8>> {
+        let packets = self.command(179, m().msg(9, Msg(SERVER_SEED.into())));
+        self.key = session_key();
+        packets
+    }
+
+    /// As many packets as it takes.
+    fn command(&mut self, id: u16, body: Msg) -> Vec<Vec<u8>> {
+        let header = m().int(3, 77).int(6, SENT_MS).0;
+        let mut data = vec![0x45, 0x67];
+        data.extend(id.to_be_bytes());
+        data.extend((header.len() as u16).to_be_bytes());
+        data.extend((body.0.len() as u32).to_be_bytes());
+        data.extend(header);
+        data.extend(body.0);
+        data.extend([0x89, 0xab]);
+        for (byte, key) in data.iter_mut().zip(self.key.iter().cycle()) {
+            *byte ^= key;
+        }
+        let pieces: Vec<&[u8]> = data.chunks(300).collect();
+        let mut packets = Vec::new();
+        for (i, piece) in pieces.iter().enumerate() {
+            let mut segment = Vec::new();
+            segment.extend(7u32.to_le_bytes()); // conversation
+            segment.extend([1, 2, 3, 4]); // the game's own
+            segment.extend([81, (pieces.len() - 1 - i) as u8]); // data, pieces left
+            segment.extend(1024u16.to_le_bytes()); // window
+            segment.extend(0u32.to_le_bytes()); // time
+            segment.extend(self.next.to_le_bytes());
+            segment.extend(0u32.to_le_bytes()); // acknowledged
+            segment.extend((piece.len() as u32).to_le_bytes());
+            segment.extend([5, 6, 7, 8]); // the game's own
+            segment.extend(*piece);
+            packets.push(udp(&segment));
+            self.next += 1;
+        }
+        packets
+    }
+}
+
+struct Pc {
+    monitor: Monitor,
+    dir: tempfile::TempDir,
+    now: Instant,
+    // Without them the monitor sees closed channels.
+    _ends: Box<dyn std::any::Any>,
+}
+
+impl Pc {
+    async fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let (ui_tx, ui_rx) = mpsc::unbounded_channel();
+        let (state_tx, state_rx) = watch::channel(AppState::new());
+        let (log_tx, log_rx) = watch::channel(false);
+        let export = Some(dir.path().to_path_buf());
+        let monitor = Monitor::new(state_tx, ui_rx, log_rx, BackendType::Pcap, export);
+        Self {
+            monitor: monitor.await.unwrap(),
+            dir,
+            now: Instant::now(),
+            _ends: Box::new((ui_tx, state_rx, log_tx)),
+        }
+    }
+
+    fn get(&mut self, packets: Vec<Vec<u8>>) {
+        packets
+            .into_iter()
+            .for_each(|p| self.monitor.handle_packet(p, self.now));
+    }
+
+    /// Time goes on, second after second.
+    fn wait(&mut self, seconds: u64) {
+        for _ in 0..seconds {
+            self.now += Duration::from_secs(1);
+            self.monitor.follow_tick(self.now);
+        }
+    }
+
+    fn read(&self, file: &str) -> Option<Value> {
+        let bytes = fs::read(Path::new(self.dir.path()).join(file)).ok()?;
+        Some(serde_json::from_slice(&bytes).unwrap())
+    }
+
+    fn status(&self, field: &str) -> Value {
+        self.read(STATUS_FILE).unwrap()[field].take()
+    }
+
+    fn login(&mut self, server: &mut Server, game: &Game, flower_level: u64) {
+        let mut items = m().msg(14, game.artifact(11, game.flowers[0], flower_level));
+        for n in 12..20 {
+            items = items.msg(14, game.artifact(n, game.flowers[1], 1));
+        }
+        items = items
+            .msg(14, game.weapon(30, 90))
+            .msg(14, game.weapon(31, 1));
+        let avatars = m()
+            .msg(3, game.avatar(AYAKA, AYAKA_GUID, &[11, 30], 80))
+            .msg(3, game.avatar(DILUC, DILUC_GUID, &[31], 20));
+
+        self.get(vec![Server::handshake()]);
+        self.get(server.token());
+        // The network mixes packets up and repeats them.
+        let mut stash = server.command(28546, items);
+        assert!(stash.len() > 1);
+        stash.reverse();
+        stash.push(stash[0].clone());
+        self.get(stash);
+        self.get(server.command(3249, avatars));
+    }
+
+    /// Level and owner of the first flower in the file.
+    fn flower(&self) -> (Value, Value) {
+        let mut good = self.read(EXPORT_FILE).unwrap();
+        let artifacts = good["artifacts"].as_array_mut().unwrap();
+        assert_eq!(artifacts.len(), 9);
+        let mut worn = artifacts.iter_mut().filter(|a| a["location"] != "");
+        let mut flower = worn.next().unwrap().take();
+        assert!(worn.next().is_none());
+        (flower["level"].take(), flower["location"].take())
+    }
+}
+
+#[tokio::test]
+async fn a_login_and_a_change_reach_the_file() {
+    let game = Game::new();
+    let (mut pc, mut server) = (Pc::new().await, Server::new());
+    pc.wait(1);
+    assert_eq!(pc.status("phase"), "waiting");
+
+    pc.login(&mut server, &game, 1);
+    assert!(pc.read(EXPORT_FILE).is_none(), "the end of the login first");
+    pc.wait(4);
+    assert_eq!(pc.status("phase"), "saved");
+    let good = pc.read(EXPORT_FILE).unwrap();
+    assert_eq!(good["format"], "GOOD");
+    assert_eq!(good["characters"].as_array().unwrap().len(), 2);
+    assert_eq!(good["weapons"].as_array().unwrap().len(), 2);
+    assert_eq!(pc.flower(), (0.into(), "KamisatoAyaka".into()));
+    assert_eq!(pc.status("uid"), 700_000_001);
+
+    // A broken packet in the middle of the game costs nothing.
+    pc.get(vec![udp(&[1, 2]), udp(&[0xff; 40])]);
+    pc.get(server.command(500, m().msg(8, game.artifact(11, game.flowers[0], 5))));
+    pc.wait(2);
+    assert_eq!(pc.flower().0, 0, "the player may go on");
+    assert_eq!(pc.status("pending"), true);
+    pc.wait(3);
+    assert_eq!(pc.flower(), (4.into(), "KamisatoAyaka".into()));
+    assert_eq!(pc.status("pending"), false);
+}
+
+/// Upgrades without a pause: the file changes on the way, but not between two messages of one action.
+#[tokio::test]
+async fn a_long_series_reaches_the_file_on_the_way() {
+    let game = Game::new();
+    let (mut pc, mut server) = (Pc::new().await, Server::new());
+    pc.login(&mut server, &game, 1);
+    pc.wait(4);
+    let flower = |level| m().msg(8, game.artifact(11, game.flowers[0], level));
+    let weapon = |level| m().msg(8, game.weapon(30, level));
+    for level in 2..17 {
+        pc.get(server.command(500, flower(level)));
+        pc.wait(1);
+        assert_eq!(pc.flower().0, 0, "level {level}: the series goes on");
+        pc.now += Duration::from_secs(1);
+    }
+    pc.get(server.command(500, flower(17)));
+    pc.monitor.follow_tick(pc.now);
+    assert_eq!(pc.flower().0, 0, "half of an action");
+    pc.get(server.command(500, weapon(89)));
+    pc.wait(1);
+    assert_eq!(pc.flower().0, 16);
+    let good = pc.read(EXPORT_FILE).unwrap();
+    let mut weapons = good["weapons"].as_array().unwrap().iter();
+    assert!(weapons.any(|w| w["level"] == 89), "both halves");
+}
+
+#[tokio::test]
+async fn the_next_login_begins_from_nothing() {
+    let game = Game::new();
+    let mut pc = Pc::new().await;
+    pc.login(&mut Server::new(), &game, 1);
+    pc.wait(4);
+    pc.login(&mut Server::new(), &game, 9);
+    pc.wait(4);
+    assert_eq!(pc.flower().0, 8);
+}
+
+#[tokio::test]
+async fn started_in_the_middle_of_the_game_is_late() {
+    let mut server = Server::new();
+    server.token();
+    let mut pc = Pc::new().await;
+    for _ in 0..300 {
+        pc.get(server.command(500, m().int(1, 1)));
+    }
+    pc.wait(1);
+    assert_eq!(pc.status("phase"), "late");
+}

@@ -862,21 +862,21 @@ impl PlayerData {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use flate2::read::GzDecoder;
 
     use super::*;
 
-    const ACCOUNT: u64 = 700_000_001 << 32;
-    const AYAKA: u32 = 10_000_002;
-    const DILUC: u32 = 10_000_016;
-    const AYAKA_GUID: u64 = ACCOUNT | 1;
-    const DILUC_GUID: u64 = ACCOUNT | 2;
+    pub(crate) const ACCOUNT: u64 = 700_000_001 << 32;
+    pub(crate) const AYAKA: u32 = 10_000_002;
+    pub(crate) const DILUC: u32 = 10_000_016;
+    pub(crate) const AYAKA_GUID: u64 = ACCOUNT | 1;
+    pub(crate) const DILUC_GUID: u64 = ACCOUNT | 2;
     const DEPOT: u32 = 201;
 
     /// A protobuf writer that knows as little about the schema as the packets tell us.
     #[derive(Clone, Default)]
-    struct Msg(Vec<u8>);
+    pub(crate) struct Msg(pub(crate) Vec<u8>);
 
     impl Msg {
         fn raw(mut self, mut v: u64) -> Self {
@@ -887,10 +887,10 @@ mod tests {
             self.0.push(v as u8);
             self
         }
-        fn int(self, number: u32, v: u64) -> Self {
+        pub(crate) fn int(self, number: u32, v: u64) -> Self {
             self.raw(u64::from(number) << 3).raw(v)
         }
-        fn msg(self, number: u32, m: Msg) -> Self {
+        pub(crate) fn msg(self, number: u32, m: Msg) -> Self {
             let mut out = self.raw(u64::from(number) << 3 | 2).raw(m.0.len() as u64);
             out.0.extend(m.0);
             out
@@ -903,7 +903,7 @@ mod tests {
         }
     }
 
-    fn m() -> Msg {
+    pub(crate) fn m() -> Msg {
         Msg::default()
     }
 
@@ -923,11 +923,11 @@ mod tests {
         anime_game_data::AnimeGameData::new_from_reader(GzDecoder::new(db)).unwrap()
     }
 
-    struct Game {
+    pub(crate) struct Game {
         data: PlayerData,
         live: Live,
         now: Instant,
-        flowers: Vec<u32>,
+        pub(crate) flowers: Vec<u32>,
         sands: u32,
         sword: u32,
         main: u32,
@@ -938,7 +938,7 @@ mod tests {
 
     impl Game {
         /// Ayaka wears flower 11, Diluc flower 12, flower 13 and sands 14 are free, weapon 15 is Ayaka's.
-        fn new() -> Self {
+        pub(crate) fn new() -> Self {
             let gd = game_data();
             let artifacts = |slot| {
                 (1..100_000)
@@ -989,7 +989,7 @@ mod tests {
             self.live.on_snapshot(&self.data);
         }
 
-        fn artifact(&self, n: u64, id: u32, level: u64) -> Msg {
+        pub(crate) fn artifact(&self, n: u64, id: u32, level: u64) -> Msg {
             let reliquary = m()
                 .int(1, level)
                 .int(4, self.main.into())
@@ -998,17 +998,17 @@ mod tests {
                 .int(2, ACCOUNT | n)
                 .msg(6, m().msg(1, reliquary))
         }
-        fn weapon(&self, n: u64, level: u64) -> Msg {
+        pub(crate) fn weapon(&self, n: u64, level: u64) -> Msg {
             m().int(1, self.sword.into())
                 .int(2, ACCOUNT | n)
                 .msg(6, m().msg(2, m().int(1, level).int(3, 6)))
         }
-        fn stack(&self, n: u64, count: u64) -> Msg {
+        pub(crate) fn stack(&self, n: u64, count: u64) -> Msg {
             m().int(1, self.material.into())
                 .int(2, ACCOUNT | n)
                 .msg(5, m().int(1, count))
         }
-        fn avatar(&self, id: u32, guid: u64, worn: &[u64], level: u64) -> Msg {
+        pub(crate) fn avatar(&self, id: u32, guid: u64, worn: &[u64], level: u64) -> Msg {
             let prop = |key: u32, v: u64| {
                 m().int(1, key.into())
                     .msg(2, m().int(1, key.into()).int(4, v))

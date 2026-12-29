@@ -27,6 +27,8 @@ mod live;
 mod monitor;
 mod player_data;
 mod quiet;
+#[cfg(test)]
+mod session;
 mod update;
 mod wish;
 
