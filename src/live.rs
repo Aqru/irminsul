@@ -475,7 +475,7 @@ impl Known {
         let avatar = data.characters.iter_mut().find(|a| a.guid == guid)?;
 
         // {avatar guid, map of properties}
-        if rest.is_empty() && numbers.len() + 1 <= fields.len() {
+        if rest.is_empty() && numbers.len() < fields.len() {
             let entries: Vec<(u32, u64)> = repeated(fields, map_entry);
             if entries.len() + 1 != fields.len()
                 || !entries
@@ -629,14 +629,16 @@ fn repeated<T>(fields: &[(u32, Value)], parse: impl Fn(&[u8]) -> Option<T>) -> V
         .unwrap_or_default()
 }
 
+/// Level, ascension, constellations, talents.
+type Character = (i64, i64, usize, Vec<(u32, u32)>);
+
 /// What an export would say, by guid.
 struct Snapshot {
     /// Level and contents of artifacts and weapons.
     equips: HashMap<u64, Item>,
     /// item guid -> avatar id
     worn: HashMap<u64, u32>,
-    /// Level, ascension, constellations, talents.
-    characters: HashMap<u64, (i64, i64, usize, Vec<(u32, u32)>)>,
+    characters: HashMap<u64, Character>,
 }
 
 #[derive(Debug, Default, Eq, PartialEq)]

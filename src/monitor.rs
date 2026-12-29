@@ -18,6 +18,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::app::SavedAppState;
 use crate::capture::{BackendType, CaptureError, PORT_RANGE, create_capture};
+use crate::decoder::Decoder;
 use crate::follow::Follow;
 use crate::live::{Live, Outcome, from_server};
 use crate::player_data::PlayerData;
@@ -57,7 +58,7 @@ pub struct Monitor {
     ui_message_rx: mpsc::UnboundedReceiver<Message>,
     log_packet_rx: watch::Receiver<bool>,
     player_data: PlayerData,
-    sniffer: GameSniffer,
+    decoder: Decoder,
     capture_cancel_token: Option<CancellationToken>,
     packet_tx: mpsc::UnboundedSender<Vec<u8>>,
     packet_rx: mpsc::UnboundedReceiver<Vec<u8>>,
@@ -80,7 +81,7 @@ impl Monitor {
         let game_data = get_database(&mut app_state, &mut ui_message_rx).await?;
         let player_data = PlayerData::new(game_data);
         let keys = load_keys()?;
-        let sniffer = GameSniffer::new().set_initial_keys(keys);
+        let decoder = Decoder::new(GameSniffer::new().set_initial_keys(keys));
         let (packet_tx, packet_rx) = mpsc::unbounded_channel();
         let (capture_failed_tx, capture_failed_rx) = mpsc::unbounded_channel();
         let follow = export_dir
@@ -93,7 +94,7 @@ impl Monitor {
             player_data,
             ui_message_rx,
             log_packet_rx,
-            sniffer,
+            decoder,
             capture_cancel_token: None,
             packet_tx,
             packet_rx,
@@ -199,7 +200,7 @@ impl Monitor {
         if let Some(follow) = &mut self.follow {
             follow.on_traffic(Instant::now());
         }
-        let Some(packet) = self.sniffer.receive_packet(packet) else {
+        let Some(packet) = self.decoder.receive(packet) else {
             return;
         };
         if let Some(follow) = &mut self.follow {
