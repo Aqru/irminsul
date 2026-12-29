@@ -88,6 +88,14 @@ impl PlayerData {
         }
     }
 
+    /// genshin-lab: the player does not want it any more.
+    pub fn forget(&mut self) {
+        self.achievements.clear();
+        self.characters.clear();
+        self.items.clear();
+        self.character_equip_guid_map.clear();
+    }
+
     pub fn process_achievements(&mut self, achievements: &[Achievement]) {
         self.achievements = achievements.into();
     }

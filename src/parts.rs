@@ -1,0 +1,80 @@
+//! genshin-lab: what the player lets us read, in the words of the control file: `run stash`.
+//!
+//! The file belongs to somebody else and this process may have more rights than they do, so it can
+//! only choose from a closed list. A part that is not named is not read, not only not shown.
+
+/// Every part this build can read. A new one is off until the file names it.
+const KNOWN: [&str; 1] = ["stash"];
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Parts {
+    pub stash: bool,
+    /// Asked for, but this build does not know how. At most [`UNKNOWN`] of them.
+    pub unknown: Vec<String>,
+}
+
+const UNKNOWN: usize = 4;
+
+impl Parts {
+    pub const STASH: Self = Self {
+        stash: true,
+        unknown: Vec::new(),
+    };
+
+    /// None: this is not an order at all, half a file for example. Nothing changes.
+    pub fn read(text: &str) -> Option<Self> {
+        let mut words = text.split_ascii_whitespace();
+        if words.next() != Some("run") {
+            return None;
+        }
+        let words: Vec<_> = words.collect();
+        // A dashboard from before the settings writes only this, and only while the stash is on.
+        if words.is_empty() {
+            return Some(Self::STASH);
+        }
+        let mut unknown: Vec<String> = words
+            .iter()
+            .filter(|w| !KNOWN.contains(w) && w.bytes().all(|b| b.is_ascii_lowercase()))
+            .map(ToString::to_string)
+            .collect();
+        unknown.truncate(UNKNOWN);
+        Some(Self {
+            stash: words.contains(&"stash"),
+            unknown,
+        })
+    }
+
+    pub fn names(&self) -> Vec<&'static str> {
+        KNOWN.into_iter().filter(|_| self.stash).collect()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.names().is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_what_is_named() {
+        assert_eq!(Parts::read("run stash\n"), Some(Parts::STASH));
+        assert_eq!(Parts::read("run"), Some(Parts::STASH), "an older dashboard");
+        let more = Parts::read("run theater stash").unwrap();
+        assert!(more.stash);
+        assert_eq!(more.unknown, ["theater"]);
+        let other = Parts::read("run theater").unwrap();
+        assert!(other.is_empty(), "the stash was not asked for");
+    }
+
+    #[test]
+    fn garbage_changes_nothing() {
+        for text in ["", "ru", "RUN stash", "runstash", "stash", "\0\0\0"] {
+            assert_eq!(Parts::read(text), None, "{text:?}");
+        }
+        let odd = Parts::read(r"run C:\x stash=1 ../a STASH a b c d e f").unwrap();
+        assert!(odd.is_empty());
+        assert_eq!(odd.unknown, ["a", "b", "c", "d"]);
+    }
+}

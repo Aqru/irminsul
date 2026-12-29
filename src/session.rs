@@ -15,6 +15,7 @@ use crate::capture::BackendType;
 use crate::follow::{EXPORT_FILE, STATUS_FILE};
 use crate::live::tests::{AYAKA, AYAKA_GUID, DILUC, DILUC_GUID, Game, Msg, m};
 use crate::monitor::{Monitor, load_keys};
+use crate::parts::Parts;
 
 /// Any of the keys in keys/gi.json.
 const FIRST_KEY: u16 = 13980;
@@ -328,4 +329,66 @@ async fn a_missed_packet_does_not_end_the_reading() {
     pc.login(&mut Server::new(), &game, 5);
     pc.wait(4);
     assert_eq!(pc.status("missed"), 0, "the whole stash is here again");
+}
+
+/// Off means off: nothing of the login is kept, and what was kept before is forgotten.
+#[tokio::test]
+async fn a_part_that_is_off_is_not_read() {
+    let game = Game::new();
+    let mut pc = Pc::new().await;
+    pc.monitor.take_parts(Parts::default());
+    pc.login(&mut Server::new(), &game, 1);
+    pc.wait(10);
+    assert!(pc.read(EXPORT_FILE).is_none());
+    assert_eq!(pc.status("reads"), serde_json::json!([]));
+    assert_eq!(pc.status("uid"), Value::Null);
+
+    // The game does not send the stash twice.
+    pc.monitor.take_parts(Parts::STASH);
+    pc.wait(10);
+    assert_eq!(pc.status("phase"), "nextLogin");
+    assert!(pc.read(EXPORT_FILE).is_none());
+
+    let mut server = Server::new();
+    pc.login(&mut server, &game, 1);
+    pc.wait(4);
+    assert_eq!(pc.status("phase"), "saved");
+    assert_eq!(pc.status("reads"), serde_json::json!(["stash"]));
+
+    // Switched off in the middle of the game: the file stays as it was.
+    pc.monitor.take_parts(Parts::default());
+    pc.get(server.command(500, m().msg(8, game.artifact(11, game.flowers[0], 9))));
+    pc.wait(40);
+    assert_eq!(pc.flower().0, 0);
+}
+
+#[tokio::test]
+async fn nobody_listens_without_the_game() {
+    let game = Game::new();
+    let mut pc = Pc::new().await;
+    pc.monitor.is_game_open = || Some(false);
+    pc.monitor.watch_game();
+    pc.wait(1);
+    assert_eq!(pc.status("listening"), false);
+    assert_eq!(pc.status("game"), false);
+    assert_eq!(pc.status("phase"), "waiting");
+
+    pc.monitor.is_game_open = || Some(true);
+    pc.monitor.watch_game();
+    pc.wait(1);
+    assert_eq!(pc.status("listening"), true);
+    pc.login(&mut Server::new(), &game, 1);
+    pc.wait(4);
+
+    // Windows does not always answer.
+    pc.monitor.is_game_open = || None;
+    pc.monitor.watch_game();
+    pc.wait(1);
+    assert_eq!(pc.status("listening"), true);
+
+    pc.monitor.is_game_open = || Some(false);
+    pc.monitor.watch_game();
+    pc.wait(1);
+    assert_eq!(pc.status("listening"), false);
+    assert_eq!(pc.status("phase"), "saved", "the stash is still here");
 }
