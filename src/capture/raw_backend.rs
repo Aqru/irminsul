@@ -7,11 +7,10 @@ use std::net::Ipv4Addr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
-use std::time::Duration;
 
 use anyhow::anyhow;
 use async_trait::async_trait;
-use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
+use tokio::sync::mpsc::{self, UnboundedReceiver};
 use windows::Win32::NetworkManagement::IpHelper::{
     GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST, GetAdaptersAddresses,
     IF_TYPE_SOFTWARE_LOOPBACK, IP_ADAPTER_ADDRESSES_LH,
@@ -23,7 +22,7 @@ use windows::Win32::Networking::WinSock::{
     WSAIoctl, WSAStartup, bind, closesocket, recv, setsockopt, socket,
 };
 
-use crate::capture::{CaptureBackend, CaptureError, Result, is_game};
+use crate::capture::{CaptureBackend, CaptureError, Packets, Result, is_game, keep_looking};
 use crate::quiet;
 
 /// Everything that reaches the IP level, the card is not switched to promiscuous mode.
@@ -32,12 +31,6 @@ const RCVALL_IPLEVEL: u32 = 3;
 const BUFFER: i32 = 32 * 1024 * 1024;
 /// The parser expects a frame, the socket gives packets: an empty Ethernet header of IPv4.
 const ETHERNET: [u8; 14] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x08, 0x00];
-/// Wi-Fi, a cable or a VPN may come and go while we listen.
-const LOOK_AGAIN: Duration = Duration::from_secs(5);
-/// Looks in a row with no card that lets us in. An address that has just come may need a moment.
-const GIVE_UP: u32 = 3;
-
-type Packets = UnboundedSender<Result<Vec<u8>>>;
 
 struct Raw(SOCKET);
 
@@ -233,26 +226,7 @@ impl RawBackend {
         let (packets, packet_rx) = mpsc::unbounded_channel();
         let mut cards = Cards::default();
         cards.look(&packets).map_err(failure)?;
-        thread::spawn(move || {
-            let mut failures = 0;
-            while !packets.is_closed() {
-                thread::sleep(LOOK_AGAIN);
-                let Err(e) = cards.look(&packets) else {
-                    failures = 0;
-                    quiet::capture().over("raw");
-                    continue;
-                };
-                failures += 1;
-                if failures == GIVE_UP {
-                    let news = quiet::capture().news("raw", &e.to_string());
-                    if let Some(silent) = news {
-                        tracing::error!("raw socket: {e}{}", quiet::before(silent));
-                    }
-                    let _ = packets.send(Err(CaptureError::CaptureClosed));
-                    break;
-                }
-            }
-        });
+        keep_looking("raw socket", packets.clone(), move || cards.look(&packets));
         Ok(Self { packet_rx })
     }
 }
