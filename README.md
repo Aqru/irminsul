@@ -1,3 +1,10 @@
+> [!NOTE]
+> This is a modified version of [Irminsul](https://github.com/konkers/irminsul), not the official one. Modified since 2026-12-29.
+> `main` mirrors the original. `lab` holds the changes, one pull request per change. The changes were written with AI tools.
+> The license is the same, [MIT](LICENSE). Please do not report problems of this version to the author of Irminsul.
+>
+> The changes only read network traffic. They send nothing, do not touch the game and do not press anything in it.
+
 ![Screenshot](docs/src/images/main-window.webp)
 
 # Resources
