@@ -19,6 +19,7 @@ use tokio_util::sync::CancellationToken;
 use crate::app::SavedAppState;
 use crate::capture::{BackendType, CaptureError, create_capture};
 use crate::decoder::Decoder;
+use crate::fight::journal::Journal;
 use crate::follow::Follow;
 use crate::live::{Live, Outcome};
 use crate::parts::Parts;
@@ -70,6 +71,8 @@ pub struct Monitor {
     follow: Option<Follow>,
     live: Live,
     tally: Tally,
+    /// None: the player has not asked for the fights.
+    journal: Option<Journal>,
     /// What the player lets us read, null with a window.
     parts_rx: Option<watch::Receiver<Parts>>,
     pub(crate) is_game_open: fn() -> Option<bool>,
@@ -110,6 +113,7 @@ impl Monitor {
             follow,
             live: Live::default(),
             tally: Tally::default(),
+            journal: None,
             parts_rx: None,
             is_game_open: game::is_open,
         })
@@ -130,7 +134,9 @@ impl Monitor {
             self.player_data.forget();
             self.live = Live::default();
         }
+        let fights = parts.fights;
         follow.on_parts(parts);
+        self.record_fights(fights);
     }
 
     /// The network is open only together with the game: the capture starts long before its login.
@@ -143,6 +149,10 @@ impl Monitor {
         if open == Some(false) && listening {
             tracing::info!("the game is closed");
             self.handle_ui_msg(Message::StopCapture);
+            // Nobody is on the scene any more. The next tick writes the fight that was going on.
+            if let Some(journal) = &mut self.journal {
+                journal.on_game_closed();
+            }
         }
         let Some(follow) = &mut self.follow else {
             return;
@@ -176,6 +186,24 @@ impl Monitor {
         }
     }
 
+    /// Off until the player asks for it. Turned off in the middle of a fight, it keeps what there is.
+    fn record_fights(&mut self, on: bool) {
+        match (&self.follow, on) {
+            (Some(follow), true) if self.journal.is_none() => {
+                self.journal = Some(Journal::new(follow.dir().join("fights")));
+            }
+            (_, false) => {
+                if let Some(journal) = self.journal.take() {
+                    journal.close(|guid| self.player_data.artifact(guid));
+                }
+                if let Some(follow) = &mut self.follow {
+                    follow.on_fights(false);
+                }
+            }
+            _ => (),
+        }
+    }
+
     fn handle_capture_failed(&mut self, error: String) {
         self.capture_cancel_token = None;
         self.app_state.update_capturing_state(false);
@@ -206,6 +234,11 @@ impl Monitor {
                 Ok(good) => follow.export(good),
                 Err(e) => follow.on_export_failed(&e.to_string()),
             }
+        }
+        if let Some(journal) = &mut self.journal {
+            let at = Utc::now().timestamp_millis();
+            journal.tick(at, |guid| self.player_data.artifact(guid));
+            follow.on_fights(journal.is_lost(at));
         }
         let retry = follow.take_capture_retry(now);
         follow.tick(now);
@@ -261,6 +294,9 @@ impl Monitor {
         if let Some(follow) = &mut self.follow {
             follow.on_missed(self.decoder.missed());
         }
+        if let Some(journal) = &mut self.journal {
+            journal.on_missed(self.decoder.missed());
+        }
         for (from_server, packet) in packets {
             self.handle_game_packet(from_server, packet, now);
         }
@@ -275,6 +311,9 @@ impl Monitor {
             ) {
                 self.live.on_login(&self.player_data);
                 self.tally.on_login(now);
+                if let Some(journal) = &mut self.journal {
+                    journal.on_login(Utc::now().timestamp_millis());
+                }
             }
         }
         let GamePacket::Commands(commands) = packet else {
@@ -292,6 +331,12 @@ impl Monitor {
                 if let Err(e) = log_command(&command) {
                     tracing::info!("error logging command {e}");
                 }
+            }
+
+            if let Some(journal) = &mut self.journal
+                && let Some(body) = command.proto_data.get(usize::from(command.header_len)..)
+            {
+                journal.on_command(Utc::now().timestamp_millis(), command.command_id, body);
             }
 
             if from_server && let Some(follow) = &self.follow {

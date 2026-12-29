@@ -4,11 +4,13 @@
 //! only choose from a closed list. A part that is not named is not read, not only not shown.
 
 /// Every part this build can read. A new one is off until the file names it.
-const KNOWN: [&str; 1] = ["stash"];
+const KNOWN: [&str; 2] = ["stash", "fights"];
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Parts {
     pub stash: bool,
+    /// Every fight, a file for each.
+    pub fights: bool,
     /// Asked for, but this build does not know how. At most [`UNKNOWN`] of them.
     pub unknown: Vec<String>,
 }
@@ -18,6 +20,7 @@ const UNKNOWN: usize = 4;
 impl Parts {
     pub const STASH: Self = Self {
         stash: true,
+        fights: false,
         unknown: Vec::new(),
     };
 
@@ -40,12 +43,18 @@ impl Parts {
         unknown.truncate(UNKNOWN);
         Some(Self {
             stash: words.contains(&"stash"),
+            fights: words.contains(&"fights"),
             unknown,
         })
     }
 
     pub fn names(&self) -> Vec<&'static str> {
-        KNOWN.into_iter().filter(|_| self.stash).collect()
+        let on = [self.stash, self.fights];
+        KNOWN
+            .into_iter()
+            .zip(on)
+            .filter_map(|(name, on)| on.then_some(name))
+            .collect()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -66,6 +75,9 @@ mod tests {
         assert_eq!(more.unknown, ["theater"]);
         let other = Parts::read("run theater").unwrap();
         assert!(other.is_empty(), "the stash was not asked for");
+        let fights = Parts::read("run fights").unwrap();
+        assert!(fights.fights && !fights.stash);
+        assert_eq!(fights.names(), ["fights"]);
     }
 
     #[test]

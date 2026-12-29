@@ -8,6 +8,7 @@ use indexmap::IndexMap;
 use protobuf::UnknownValueRef;
 use serde::{Deserialize, Serialize};
 
+use crate::fight::file::Artifact;
 use crate::good::{self, fake_uninitialized_4th_line};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -78,6 +79,15 @@ fn varints(bytes: &[u8]) -> Option<Vec<u64>> {
 }
 
 impl PlayerData {
+    /// None: not an artifact, or it has come after the last word about the stash.
+    pub fn artifact(&self, guid: u64) -> Option<Artifact> {
+        let item = self.items.iter().find(|item| item.guid == guid)?;
+        (item.has_equip() && item.equip().has_reliquary()).then(|| Artifact {
+            id: item.item_id,
+            level: item.equip().reliquary().level,
+        })
+    }
+
     pub fn new(game_data: AnimeGameData) -> Self {
         Self {
             game_data,

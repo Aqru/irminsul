@@ -21,6 +21,7 @@ mod capture;
 mod decoder;
 #[cfg(any(windows, test))]
 mod elevated;
+mod fight;
 mod follow;
 mod game;
 mod good;

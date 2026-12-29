@@ -1,0 +1,37 @@
+{
+  "game": "7.3",
+  "scene": {"command": 9390, "id": 8},
+  "dungeon": {"command": 24530, "id": 2},
+  "union": {"command": 4746, "item": 10, "id": 10, "body": 1},
+  "combat": {"command": 4369, "entry": 11, "kind": 5, "data": 4, "hit": 1},
+  "hit": {
+    "result": 10, "attacker": 12, "target": 9, "damage": 14, "crit": 6, "element": 2,
+    "event": 948, "sent_damage": 1687, "absorbed": 684, "serial": 838, "refused": 4294967295,
+    "stamp": 1799, "ability": 10, "caster": 5, "number": 9, "place": 15,
+    "amplified": 50, "added": 393
+  },
+  "appear": {"command": 23648, "entity": 7, "why": 11, "replaces": 3},
+  "team": {"command": 6295, "member": 10, "entity": 5, "on_scene": 2},
+  "entity": {
+    "id": 2, "property": 6, "level": 5, "avatar": 10, "avatar_id": 2, "monster": 11, "monster_id": 1,
+    "gadget": 13, "gadget_id": 1, "gadget_owner": 4, "abilities": 21, "state": 1, "ability": 3
+  },
+  "build": {
+    "constellations": 7, "weapon": 8, "weapon_id": 3, "weapon_level": 5, "weapon_ascension": 6,
+    "refinement": 8, "refinement_value": 2, "artifact": 9, "artifact_guid": 2, "talent": 13,
+    "talent_id": 1, "talent_level": 2
+  },
+  "ability": {"name": 1, "hash": 2, "number": 4},
+  "abilities": {"command": 27029, "entry": 1, "entity": 12, "data": 14, "added": 2},
+  "gadget": {"command": 20129, "id": 11, "config": 12, "owner": 2, "ability": 639},
+  "properties": {"command": 6587, "entity": 10, "property": 6},
+  "property": {"id": 1, "value": 2, "hp": 1010, "max_hp": 2000, "level": 4001},
+  "cast": {"command": 20286, "caster": 7, "skill": 5},
+  "reaction": {
+    "command": 6247, "entry": 12, "target": 12, "data": 14, "kind": 7, "triggered": 20,
+    "trigger": 10, "id": 9, "before": 2, "after": 7
+  },
+  "effect": {
+    "changed": 1, "head": 1, "serial": 5, "instance": 7, "removed": 3, "parent": 5, "hash": 2, "number": 7
+  }
+}

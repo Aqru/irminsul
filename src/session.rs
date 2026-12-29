@@ -76,12 +76,27 @@ fn between(from: u16, to: u16, payload: &[u8]) -> Vec<u8> {
 struct Server {
     key: Vec<u8>,
     next: u32,
+    /// The other side, the game itself, talks the same way.
+    game: bool,
 }
 
 impl Server {
     fn new() -> Self {
         let key = load_keys().unwrap()[&FIRST_KEY].clone();
-        Self { key, next: 0 }
+        Self {
+            key,
+            next: 0,
+            game: false,
+        }
+    }
+
+    /// The side of the game, after `token`.
+    fn game(&self) -> Self {
+        Self {
+            key: self.key.clone(),
+            next: 0,
+            game: true,
+        }
     }
 
     fn handshake() -> Vec<u8> {
@@ -124,7 +139,11 @@ impl Server {
             segment.extend((piece.len() as u32).to_le_bytes());
             segment.extend([5, 6, 7, 8]); // the game's own
             segment.extend(*piece);
-            packets.push(udp(&segment));
+            packets.push(if self.game {
+                between(50000, 22101, &segment)
+            } else {
+                udp(&segment)
+            });
             self.next += 1;
         }
         packets
@@ -329,6 +348,49 @@ async fn a_missed_packet_does_not_end_the_reading() {
     pc.login(&mut Server::new(), &game, 5);
     pc.wait(4);
     assert_eq!(pc.status("missed"), 0, "the whole stash is here again");
+}
+
+/// The player asks for the fights, wins one and stops the recording in the middle of another.
+#[tokio::test]
+async fn the_fights_are_recorded_only_when_asked() {
+    use crate::fight::tests::{
+        APPEAR, AYAKA_ENTITY, PROPERTIES, TEAM, UNION, enemy, health, hit, team,
+    };
+    let stash = Game::new();
+    let (mut pc, mut server) = (Pc::new().await, Server::new());
+    pc.login(&mut server, &stash, 1);
+    pc.wait(4);
+    let mut game = server.game();
+    let mut fight = |pc: &mut Pc, server: &mut Server, serial| {
+        pc.get(server.command(TEAM, team()));
+        pc.get(server.command(APPEAR, enemy(1000.0)));
+        pc.get(game.command(UNION, hit(AYAKA_ENTITY, 100.0, 100.0, serial)));
+        pc.get(server.command(UNION, hit(AYAKA_ENTITY, 100.0, 110.0, serial)));
+        pc.get(server.command(PROPERTIES, health(890.0)));
+    };
+    let folder = pc.dir.path().join("fights");
+    let files = || fs::read_dir(&folder).map_or(0, Iterator::count);
+
+    fight(&mut pc, &mut server, 1);
+    pc.monitor.take_parts(Parts::STASH);
+    assert_eq!(files(), 0);
+
+    pc.monitor
+        .take_parts(Parts::read("run stash fights").unwrap());
+    fight(&mut pc, &mut server, 2);
+    assert_eq!(files(), 0, "the fight goes on");
+    pc.monitor.take_parts(Parts::STASH);
+    assert_eq!(files(), 1);
+    let file = fs::read_dir(&folder).unwrap().next().unwrap().unwrap();
+    let file: Value = serde_json::from_slice(&fs::read(file.path()).unwrap()).unwrap();
+    assert_eq!(file["cut"], true);
+    assert_eq!(file["hits"][0]["damage"], 110.0);
+    assert_eq!(file["enemies"][0]["hpAfter"], 890.0);
+
+    fight(&mut pc, &mut server, 3);
+    pc.wait(1);
+    assert_eq!(files(), 1);
+    assert_eq!(pc.status("phase"), "saved", "the stash is not disturbed");
 }
 
 /// Off means off: nothing of the login is kept, and what was kept before is forgotten.

@@ -82,6 +82,8 @@ struct Status<'a> {
     /// Packets of the server since the login that the capture missed: a change in them is not in the
     /// stash until the next login.
     missed: u64,
+    /// The fights are asked for and can't be read: the numbers of this version of the game are not known.
+    fights_lost: bool,
     /// The game is open. Null: nobody can tell on this PC.
     game: Option<bool>,
     /// The network is being read right now.
@@ -102,6 +104,7 @@ pub struct Follow {
     uid: Option<u64>,
     game_at: Option<(Instant, i64)>,
     missed: u64,
+    fights_lost: bool,
     last_export: Option<String>,
     game: Option<bool>,
     listening: bool,
@@ -126,6 +129,10 @@ pub struct Follow {
 }
 
 impl Follow {
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
     pub fn new(dir: PathBuf) -> io::Result<Self> {
         fs::create_dir_all(&dir)?;
         tracing::info!("{MARKER}: {}", dir.display());
@@ -137,6 +144,7 @@ impl Follow {
             uid: None,
             game_at: None,
             missed: 0,
+            fights_lost: false,
             last_export: None,
             game: None,
             listening: false,
@@ -228,6 +236,13 @@ impl Follow {
     }
 
     /// How many since the login, after every packet.
+    pub fn on_fights(&mut self, lost: bool) {
+        if lost && !self.fights_lost {
+            tracing::warn!("fights: they can't be read in this version of the game");
+        }
+        self.fights_lost = lost;
+    }
+
     pub fn on_missed(&mut self, missed: u64) {
         if self.missed == missed {
             return;
@@ -427,6 +442,7 @@ impl Follow {
             uid: self.uid,
             game_at: self.game_at.map(|(_, at)| at),
             missed: self.missed,
+            fights_lost: self.fights_lost,
             game: self.game,
             listening: self.listening,
             reads: self.parts.names(),
