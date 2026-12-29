@@ -546,8 +546,8 @@ impl IrminsulApp {
             }
         }
         if self.unattended {
-            ui.label("genshin-lab: склад сохраняется сам");
-            ui.label("после входа и по ходу игры");
+            ui.label("genshin-lab: the stash is saved by itself");
+            ui.label("after the login and while you play");
             ui.separator();
         }
         self.capture_ui(ui, app_state);
