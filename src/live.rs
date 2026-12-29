@@ -167,24 +167,25 @@ impl Live {
     }
 
     /// The snapshot of the new login is here: how well did we follow the game before it? Changes made
-    /// elsewhere in between (a phone) count too.
-    pub fn on_snapshot(&mut self, data: &PlayerData) {
+    /// elsewhere in between (a phone) count too. Returns the UID of the account.
+    pub fn on_snapshot(&mut self, data: &PlayerData) -> Option<u64> {
         self.known = None;
         if let Some(before) = self.before_login.take() {
             let wrong = before.differences(&Snapshot::of(data));
             tracing::info!("live: differences from the new login: {wrong:?}");
         }
-        let account = Known::new(data).account.is_some();
+        let account = Known::new(data).account;
         tracing::info!(
             "live: following {} characters and {} items{}",
             data.characters.len(),
             data.items.len(),
-            if account {
+            if account.is_some() {
                 ""
             } else {
                 ": impossible, guids have no common account"
             }
         );
+        account
     }
 
     pub fn on_command(
@@ -372,7 +373,7 @@ struct Equip {
 
 /// What we know from the snapshot, for looking numbers up.
 struct Known {
-    /// The high half of every guid of this account.
+    /// The high half of every guid of this account: its UID.
     account: Option<u64>,
     /// guid -> avatar id
     avatars: HashMap<u64, u32>,

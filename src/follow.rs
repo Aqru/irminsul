@@ -20,6 +20,10 @@ const MARKER: &str = "genshin-lab unattended export v1";
 pub const EXPORT_FILE: &str = "genshin_export_auto.json";
 pub const STATUS_FILE: &str = "irminsul-status.json";
 
+/// Without the login every single packet is an error of the decoder: gigabytes in a long game. The
+/// status says it once.
+pub const LOG_FILTER: &str = "warn,auto_artifactarium=off,irminsul=info";
+
 /// Items and characters arrive as separate packets right after login.
 const LOGIN_QUIET: Duration = Duration::from_secs(3);
 /// Upgrades and swaps come in series: the export waits for the end of one.
@@ -61,6 +65,10 @@ struct Status<'a> {
     login_at: Option<i64>,
     /// A change made during the game is seen and not in the stash yet.
     pending: bool,
+    /// Whose stash it is: the UID of the account.
+    uid: Option<u64>,
+    /// Another build than the dashboard's own is replaced when nobody plays.
+    exe: Option<PathBuf>,
     error: Option<&'a str>,
 }
 
@@ -69,6 +77,7 @@ pub struct Follow {
     phase: Phase,
     error: Option<String>,
     saved_at: Option<i64>,
+    uid: Option<u64>,
     last_export: Option<String>,
 
     login_at: Option<Instant>,
@@ -95,6 +104,7 @@ impl Follow {
             phase: Phase::Waiting,
             error: None,
             saved_at: None,
+            uid: None,
             last_export: None,
             login_at: None,
             unreadable_packets: 0,
@@ -153,6 +163,12 @@ impl Follow {
     /// Both halves of this login's stash are here: changes can be put on top.
     pub fn has_snapshot(&self) -> bool {
         self.has_items && self.has_characters
+    }
+
+    /// Written down before the export, so whoever reads a new stash already sees whose it is.
+    pub fn on_account(&mut self, uid: Option<u64>) {
+        self.uid = uid;
+        self.write_status();
     }
 
     /// A change during the game. The export of a login does not wait for it, it takes it along.
@@ -256,6 +272,8 @@ impl Follow {
             saved_at: self.saved_at,
             login_at: self.logged_in_at,
             pending: self.live && self.changed_at.is_some(),
+            uid: self.uid,
+            exe: std::env::current_exe().ok(),
             error: self.error.as_deref(),
         };
         let written = serde_json::to_vec(&status)

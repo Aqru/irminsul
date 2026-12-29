@@ -16,6 +16,7 @@ use crate::player_data::ExportSettings;
 
 mod admin;
 mod app;
+mod background;
 mod capture;
 mod follow;
 mod good;
@@ -117,6 +118,11 @@ struct Args {
     /// saved to this folder after every login. No update check.
     #[arg(long = "export-dir")]
     export_dir: Option<PathBuf>,
+
+    /// With --export-dir: no window and no admin rights (Npcap lets everybody capture
+    /// unless told otherwise). Works while the dashboard keeps asking for it.
+    #[arg(long, requires = "export_dir")]
+    headless: bool,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, Default)]
@@ -171,6 +177,15 @@ fn main() -> eframe::Result {
     let (_guard, reload_handle) = tracing_init().unwrap();
 
     let args = Args::parse();
+
+    if args.headless
+        && let Some(dir) = args.export_dir
+    {
+        if let Err(e) = background::run(dir, args.capture_backend, reload_handle) {
+            tracing::error!("background export: {e:#}");
+        }
+        return Ok(());
+    }
 
     if !args.no_admin {
         #[cfg(any(windows, unix))]
