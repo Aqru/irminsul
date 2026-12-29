@@ -21,9 +21,10 @@ use crate::capture::{BackendType, CaptureError, create_capture};
 use crate::decoder::Decoder;
 use crate::follow::Follow;
 use crate::live::{Live, Outcome};
+use crate::parts::Parts;
 use crate::player_data::PlayerData;
 use crate::tally::Tally;
-use crate::{APP_ID, AppState, DataUpdated, Message, State, quiet};
+use crate::{APP_ID, AppState, DataUpdated, Message, State, game, quiet};
 
 struct AppStateManager {
     app_state: AppState,
@@ -69,6 +70,9 @@ pub struct Monitor {
     follow: Option<Follow>,
     live: Live,
     tally: Tally,
+    /// What the player lets us read, null with a window.
+    parts_rx: Option<watch::Receiver<Parts>>,
+    pub(crate) is_game_open: fn() -> Option<bool>,
 }
 
 impl Monitor {
@@ -106,14 +110,56 @@ impl Monitor {
             follow,
             live: Live::default(),
             tally: Tally::default(),
+            parts_rx: None,
+            is_game_open: game::is_open,
         })
+    }
+
+    /// Without a window: the parts come from the control file.
+    pub fn obey(mut self, parts: watch::Receiver<Parts>) -> Self {
+        self.take_parts(parts.borrow().clone());
+        self.parts_rx = Some(parts);
+        self
+    }
+
+    pub(crate) fn take_parts(&mut self, parts: Parts) {
+        let Some(follow) = &mut self.follow else {
+            return;
+        };
+        if follow.parts().stash && !parts.stash {
+            self.player_data.forget();
+            self.live = Live::default();
+        }
+        follow.on_parts(parts);
+    }
+
+    /// The network is open only together with the game: the capture starts long before its login.
+    pub(crate) fn watch_game(&mut self) {
+        let Some(follow) = &self.follow else {
+            return;
+        };
+        let open = (self.is_game_open)().or(follow.game());
+        let listening = self.capture_cancel_token.is_some();
+        if open == Some(false) && listening {
+            tracing::info!("the game is closed");
+            self.handle_ui_msg(Message::StopCapture);
+        }
+        let Some(follow) = &mut self.follow else {
+            return;
+        };
+        if open == Some(false) {
+            follow.on_game_closed();
+        } else if !listening && !follow.waits_for_retry() {
+            self.handle_ui_msg(Message::StartCapture);
+        }
+        let listening = self.capture_cancel_token.is_some();
+        if let Some(follow) = &mut self.follow {
+            follow.on_game(open, listening);
+        }
     }
 
     pub async fn run(mut self) {
         self.app_state.update_app_state(State::Main);
-        if self.follow.is_some() {
-            self.handle_ui_msg(Message::StartCapture);
-        }
         let mut tick = tokio::time::interval(Duration::from_secs(1));
 
         loop {
@@ -122,7 +168,10 @@ impl Monitor {
                     Some(packet) = self.packet_rx.recv() => self.handle_packet(packet, Instant::now()),
                     Some(msg) = self.ui_message_rx.recv() => self.handle_ui_msg(msg),
                     Some(error) = self.capture_failed_rx.recv() => self.handle_capture_failed(error),
-                    _ = tick.tick(), if self.follow.is_some() => self.follow_tick(Instant::now()),
+                    _ = tick.tick(), if self.follow.is_some() => {
+                        self.watch_game();
+                        self.follow_tick(Instant::now());
+                    }
                 }
         }
     }
@@ -138,6 +187,12 @@ impl Monitor {
     }
 
     pub(crate) fn follow_tick(&mut self, now: Instant) {
+        if let Some(parts) = &mut self.parts_rx
+            && parts.has_changed().unwrap_or(false)
+        {
+            let parts = parts.borrow_and_update().clone();
+            self.take_parts(parts);
+        }
         let Some(follow) = &mut self.follow else {
             return;
         };
@@ -243,6 +298,10 @@ impl Monitor {
                 let ours = |message: &[u8]| self.live.is_ours(&self.player_data, message);
                 self.tally
                     .on_command(&command, follow.has_snapshot(), ours, now);
+            }
+
+            if self.follow.as_ref().is_some_and(|f| !f.parts().stash) {
+                continue;
             }
 
             if let Some(items) = matches_item_packet(&command) {

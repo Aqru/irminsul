@@ -13,6 +13,7 @@ use auto_artifactarium::{ConnectionPacket, GamePacket};
 use chrono::Utc;
 use serde::Serialize;
 
+use crate::parts::Parts;
 use crate::quiet::{Repeats, before};
 
 /// The dashboard looks for this text in the exe: an older build would exit on an unknown flag.
@@ -52,6 +53,8 @@ pub enum Phase {
     Late,
     /// Logged in, the stash has not arrived yet.
     Reading,
+    /// Switched on when the login was over: the stash comes only with the next one.
+    NextLogin,
     /// Logged in, but the traffic can't be read (lost key or a new game version).
     Unreadable,
     Saved,
@@ -79,6 +82,13 @@ struct Status<'a> {
     /// Packets of the server since the login that the capture missed: a change in them is not in the
     /// stash until the next login.
     missed: u64,
+    /// The game is open. Null: nobody can tell on this PC.
+    game: Option<bool>,
+    /// The network is being read right now.
+    listening: bool,
+    /// The parts that are really read. A build without this field reads the stash whatever is asked.
+    reads: Vec<&'static str>,
+    unknown: &'a [String],
     /// Another build than the dashboard's own is replaced when nobody plays.
     exe: Option<PathBuf>,
     error: Option<&'a str>,
@@ -93,6 +103,9 @@ pub struct Follow {
     game_at: Option<(Instant, i64)>,
     missed: u64,
     last_export: Option<String>,
+    game: Option<bool>,
+    listening: bool,
+    parts: Parts,
 
     login_at: Option<Instant>,
     unreadable_packets: u32,
@@ -125,6 +138,9 @@ impl Follow {
             game_at: None,
             missed: 0,
             last_export: None,
+            game: None,
+            listening: false,
+            parts: Parts::STASH,
             login_at: None,
             unreadable_packets: 0,
             has_items: false,
@@ -148,6 +164,56 @@ impl Follow {
             }
             self.phase = phase;
             self.status_at = None;
+        }
+    }
+
+    pub fn parts(&self) -> &Parts {
+        &self.parts
+    }
+
+    /// What was read of a part that is off now is forgotten. The file with the stash stays: it is the
+    /// player's own.
+    pub fn on_parts(&mut self, parts: Parts) {
+        if self.parts == parts {
+            return;
+        }
+        if self.parts.stash != parts.stash {
+            self.has_items = false;
+            self.has_characters = false;
+            self.changed_at = None;
+            self.live = false;
+            self.last_export = None;
+            self.enter(match (parts.stash, self.login_at) {
+                (true, Some(_)) => Phase::NextLogin,
+                _ => Phase::Waiting,
+            });
+        }
+        self.parts = parts;
+        self.status_at = None;
+    }
+
+    /// As it was seen last.
+    pub fn game(&self) -> Option<bool> {
+        self.game
+    }
+
+    pub fn on_game(&mut self, game: Option<bool>, listening: bool) {
+        if (self.game, self.listening) != (game, listening) {
+            self.game = game;
+            self.listening = listening;
+            self.status_at = None;
+        }
+    }
+
+    /// The game is closed: a new one begins with a login, and there is nothing to try again.
+    pub fn on_game_closed(&mut self) {
+        self.login_at = None;
+        self.unreadable_packets = 0;
+        self.retry_capture_at = None;
+        self.retried_capture_at = None;
+        if self.phase != Phase::Saved {
+            self.error = None;
+            self.enter(Phase::Waiting);
         }
     }
 
@@ -187,7 +253,9 @@ impl Follow {
                 self.has_items = false;
                 self.has_characters = false;
                 self.changed_at = None;
-                self.enter(Phase::Reading);
+                if self.parts.stash {
+                    self.enter(Phase::Reading);
+                }
             }
             GamePacket::Commands(commands) if !commands.is_empty() => {
                 self.unreadable_packets = 0;
@@ -312,6 +380,10 @@ impl Follow {
         due
     }
 
+    pub fn waits_for_retry(&self) -> bool {
+        self.retry_capture_at.is_some()
+    }
+
     /// The capture that starts now is one more try after a failure.
     pub fn is_retrying(&self) -> bool {
         self.retried_capture_at.is_some()
@@ -355,6 +427,10 @@ impl Follow {
             uid: self.uid,
             game_at: self.game_at.map(|(_, at)| at),
             missed: self.missed,
+            game: self.game,
+            listening: self.listening,
+            reads: self.parts.names(),
+            unknown: &self.parts.unknown,
             exe: std::env::current_exe().ok(),
             error: self.error.as_deref(),
         };
@@ -614,6 +690,14 @@ mod tests {
                 Ok(())
             }
         }
+        // Another test may write the same line first, with nobody to read it, and tracing would remember
+        // it as unwanted for all of them.
+        static READER: std::sync::Once = std::sync::Once::new();
+        READER.call_once(|| {
+            let nowhere = tracing_subscriber::fmt().with_writer(io::sink).finish();
+            tracing::subscriber::set_global_default(nowhere).unwrap();
+        });
+        tracing::callsite::rebuild_interest_cache();
         let log = Log::default();
         let writer = log.clone();
         let subscriber = tracing_subscriber::fmt()

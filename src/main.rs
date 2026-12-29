@@ -22,9 +22,11 @@ mod decoder;
 #[cfg(any(windows, test))]
 mod elevated;
 mod follow;
+mod game;
 mod good;
 mod live;
 mod monitor;
+mod parts;
 mod player_data;
 mod quiet;
 #[cfg(test)]
