@@ -6,7 +6,7 @@
 //! somebody still needs us, `stop` or silence means it is time to leave.
 
 use std::fs::{self, File, TryLockError};
-use std::io;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -36,9 +36,9 @@ struct Lease {
 }
 
 impl Lease {
-    fn new(dir: &Path) -> Self {
+    fn new(file: PathBuf) -> Self {
         Self {
-            file: dir.join(CONTROL_FILE),
+            file,
             written: None,
             silent: 0,
         }
@@ -53,13 +53,23 @@ impl Lease {
         } else {
             self.silent += 1;
         }
-        let told = fs::read_to_string(&self.file).is_ok_and(|text| text.trim() == STOP);
+        let told = head(&self.file).is_ok_and(|text| text.trim() == STOP);
         told || self.silent >= LEASE
     }
 }
 
+/// The file is somebody else's, and this process may have more rights than they do.
+fn head(file: &Path) -> io::Result<String> {
+    if !fs::symlink_metadata(file)?.is_file() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let mut text = String::new();
+    File::open(file)?.take(16).read_to_string(&mut text)?;
+    Ok(text)
+}
+
 /// None: another copy works in this folder. The lock goes away with the process, whatever ends it.
-fn lock(dir: &Path) -> io::Result<Option<File>> {
+pub fn lock(dir: &Path) -> io::Result<Option<File>> {
     fs::create_dir_all(dir)?;
     let file = File::create(dir.join(LOCK_FILE))?;
     match file.try_lock() {
@@ -69,15 +79,27 @@ fn lock(dir: &Path) -> io::Result<Option<File>> {
     }
 }
 
-pub fn run(dir: PathBuf, backend: BackendType, mut tracing: ReloadHandle) -> Result<()> {
-    tracing.set_filter(crate::follow::LOG_FILTER);
+pub fn run(dir: PathBuf, backend: BackendType, tracing: ReloadHandle) -> Result<()> {
     tracing::info!("{MARKER}: {}", dir.display());
     let Some(_lock) = lock(&dir).context("can't lock the export folder")? else {
         tracing::info!("another copy is already working");
         return Ok(());
     };
+    work(&dir, &dir.join(CONTROL_FILE), backend, tracing)
+}
+
+/// The folder is ours alone. `control` may be in another one: an elevated copy keeps its own files
+/// where nobody else can write.
+pub fn work(
+    dir: &Path,
+    control: &Path,
+    backend: BackendType,
+    mut tracing: ReloadHandle,
+) -> Result<()> {
+    tracing.set_filter(crate::follow::LOG_FILTER);
     let runtime = tokio::runtime::Runtime::new()?;
-    let result = runtime.block_on(follow(dir.clone(), backend));
+    let lease = Lease::new(control.to_path_buf());
+    let result = runtime.block_on(follow(dir.to_path_buf(), lease, backend));
     // Packet threads block in the driver until the next packet.
     runtime.shutdown_background();
     // Nobody has to wait until the status gets old to see that we are gone.
@@ -85,8 +107,7 @@ pub fn run(dir: PathBuf, backend: BackendType, mut tracing: ReloadHandle) -> Res
     result
 }
 
-async fn follow(dir: PathBuf, backend: BackendType) -> Result<()> {
-    let mut lease = Lease::new(&dir);
+async fn follow(dir: PathBuf, mut lease: Lease, backend: BackendType) -> Result<()> {
     // The window's ends of the channels: nobody presses anything, packets are never logged.
     let (_ui_tx, ui_rx) = mpsc::unbounded_channel();
     let (state_tx, _state_rx) = watch::channel(AppState::new());
@@ -117,7 +138,7 @@ mod tests {
     fn works_while_the_dashboard_keeps_asking() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join(CONTROL_FILE);
-        let mut lease = Lease::new(dir.path());
+        let mut lease = Lease::new(file.clone());
         for minute in 1..=20 {
             fs::write(&file, "run\n").unwrap();
             let at = SystemTime::UNIX_EPOCH + Duration::from_secs(minute * 60);
@@ -137,12 +158,16 @@ mod tests {
     #[test]
     fn leaves_when_told_or_when_nobody_ever_asks() {
         let dir = tempfile::tempdir().unwrap();
-        let mut lease = Lease::new(dir.path());
+        let file = dir.path().join(CONTROL_FILE);
+        let mut lease = Lease::new(file.clone());
         assert!((1..LEASE).all(|_| !lease.is_over()));
         assert!(lease.is_over());
 
-        fs::write(dir.path().join(CONTROL_FILE), "stop\n").unwrap();
-        assert!(Lease::new(dir.path()).is_over());
+        fs::write(&file, "stop\n").unwrap();
+        assert!(Lease::new(file.clone()).is_over());
+
+        fs::write(&file, "stop".repeat(1000)).unwrap();
+        assert!(!Lease::new(file).is_over(), "only the first bytes are read");
     }
 
     #[test]

@@ -18,6 +18,8 @@ mod admin;
 mod app;
 mod background;
 mod capture;
+#[cfg(any(windows, test))]
+mod elevated;
 mod follow;
 mod good;
 mod live;
@@ -123,6 +125,15 @@ struct Args {
     /// unless told otherwise). Works while the dashboard keeps asking for it.
     #[arg(long, requires = "export_dir")]
     headless: bool,
+
+    /// --headless for a PC without Npcap: asks Windows for admin rights and leaves, a copy with
+    /// the rights works. The file says how long: the control file of the dashboard.
+    #[arg(long = "without-npcap", value_name = "CONTROL_FILE")]
+    without_npcap: Option<PathBuf>,
+
+    /// Who may read the stash; given by --without-npcap to its copy.
+    #[arg(long, hide = true, requires = "without_npcap")]
+    reader: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, Default)]
@@ -174,9 +185,15 @@ impl ReloadHandle {
 }
 
 fn main() -> eframe::Result {
-    let (_guard, reload_handle) = tracing_init().unwrap();
-
     let args = Args::parse();
+
+    // Before anything is written: an elevated copy has its own folder, also for the log.
+    #[cfg(windows)]
+    if let Some(control) = &args.without_npcap {
+        std::process::exit(elevated::run(control, args.reader.as_deref()));
+    }
+
+    let (_guard, reload_handle) = tracing_init(&log_dir().unwrap()).unwrap();
 
     if args.headless
         && let Some(dir) = args.export_dir
@@ -237,12 +254,14 @@ fn open_log_dir() -> Result<()> {
     Ok(())
 }
 
-fn tracing_init() -> Result<(tracing_appender::non_blocking::WorkerGuard, ReloadHandle)> {
+fn tracing_init(
+    dir: &std::path::Path,
+) -> Result<(tracing_appender::non_blocking::WorkerGuard, ReloadHandle)> {
     let appender = tracing_appender::rolling::Builder::new()
         .filename_prefix("log")
         .rotation(Rotation::DAILY)
         .max_log_files(7)
-        .build(log_dir()?)?;
+        .build(dir)?;
     let (non_blocking_appender, guard) = tracing_appender::non_blocking(appender);
 
     let filter = EnvFilter::new(TracingLevel::default().get_filter());

@@ -57,6 +57,9 @@ pub enum Phase {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Status<'a> {
+    /// An elevated copy is not replaced by an update, so a newer dashboard may read this: fields
+    /// are only added.
+    format: u32,
     phase: Phase,
     /// Milliseconds since the epoch. Older than a few heartbeats: Irminsul is closed.
     updated_at: i64,
@@ -267,6 +270,7 @@ impl Follow {
 
     fn write_status(&self) {
         let status = Status {
+            format: 1,
             phase: self.phase,
             updated_at: Utc::now().timestamp_millis(),
             saved_at: self.saved_at,
