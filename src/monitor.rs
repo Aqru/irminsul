@@ -21,7 +21,7 @@ use crate::capture::{BackendType, CaptureError, PORT_RANGE, create_capture};
 use crate::follow::Follow;
 use crate::live::{Live, Outcome, from_server};
 use crate::player_data::PlayerData;
-use crate::{APP_ID, AppState, DataUpdated, Message, State};
+use crate::{APP_ID, AppState, DataUpdated, Message, State, quiet};
 
 struct AppStateManager {
     app_state: AppState,
@@ -124,11 +124,12 @@ impl Monitor {
     }
 
     fn handle_capture_failed(&mut self, error: String) {
-        tracing::error!("Capture ended: {error}");
         self.capture_cancel_token = None;
         self.app_state.update_capturing_state(false);
         if let Some(follow) = &mut self.follow {
             follow.on_capture_failed(error, Instant::now());
+        } else {
+            tracing::error!("Capture ended: {error}");
         }
     }
 
@@ -144,7 +145,7 @@ impl Monitor {
             let settings = SavedAppState::default().export_settings;
             match self.player_data.export_genshin_optimizer(&settings) {
                 Ok(good) => follow.export(good),
-                Err(e) => tracing::error!("unattended export: {e}"),
+                Err(e) => follow.on_export_failed(&e.to_string()),
             }
         }
         let retry = follow.take_capture_retry(now);
@@ -167,6 +168,7 @@ impl Monitor {
                     cancel_token.clone(),
                     self.packet_tx.clone(),
                     self.capture_backend,
+                    self.follow.as_ref().is_some_and(Follow::is_retrying),
                 );
                 let failed_tx = self.capture_failed_tx.clone();
                 tokio::spawn(async move {
@@ -287,23 +289,36 @@ async fn capture_task(
     cancel_token: CancellationToken,
     packet_tx: mpsc::UnboundedSender<Vec<u8>>,
     backend: BackendType,
+    is_retry: bool,
 ) -> Result<()> {
     let mut capture = create_capture(backend)
         .map_err(|e| anyhow!("Error creating packet capture using {:?}: {e}", backend))?;
-    tracing::info!("starting capture");
+    if !is_retry {
+        tracing::info!("starting capture");
+    }
+    let mut failing = false;
     loop {
         let packet = tokio::select!(
             packet = capture.next_packet() => packet,
             _ = cancel_token.cancelled() => break,
         );
         let packet = match packet {
-            Ok(packet) => packet,
+            Ok(packet) => {
+                if std::mem::take(&mut failing) {
+                    quiet::capture().over("packet");
+                }
+                packet
+            }
             // Every device is gone (sleep, network change): asking again would spin forever.
             Err(e @ (CaptureError::CaptureClosed | CaptureError::ChannelClosed)) => {
                 return Err(anyhow!("{e}"));
             }
             Err(e) => {
-                tracing::error!("Error receiving packet: {e}");
+                failing = true;
+                let news = quiet::capture().news("packet", &e.to_string());
+                if let Some(silent) = news {
+                    tracing::error!("Error receiving packet: {e}{}", quiet::before(silent));
+                }
                 continue;
             }
         };

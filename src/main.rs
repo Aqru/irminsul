@@ -25,6 +25,7 @@ mod good;
 mod live;
 mod monitor;
 mod player_data;
+mod quiet;
 mod update;
 mod wish;
 
@@ -258,11 +259,12 @@ fn tracing_init(
     dir: &std::path::Path,
 ) -> Result<(tracing_appender::non_blocking::WorkerGuard, ReloadHandle)> {
     let appender = tracing_appender::rolling::Builder::new()
-        .filename_prefix("log")
+        .filename_prefix(quiet::LOG_PREFIX)
         .rotation(Rotation::DAILY)
         .max_log_files(7)
         .build(dir)?;
-    let (non_blocking_appender, guard) = tracing_appender::non_blocking(appender);
+    let (non_blocking_appender, guard) =
+        tracing_appender::non_blocking(quiet::Limited::daily(appender, dir.to_path_buf()));
 
     let filter = EnvFilter::new(TracingLevel::default().get_filter());
     let (filter, reload_handle) = reload::Layer::new(filter);
