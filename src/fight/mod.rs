@@ -20,6 +20,8 @@ use wire::Message;
 
 /// Without a hit for so long the fight is over.
 pub const GAP_MS: i64 = 10_000;
+/// A fight begins with the first hit, and what has made that hit was pressed a little before it.
+const OPENING_MS: i64 = 5_000;
 /// The copies of the server come within a second or two; this is a lot of hits.
 const REMEMBERED: usize = 512;
 /// A summon of a summon of a summon... and no circles.
@@ -265,6 +267,8 @@ pub struct Recorder {
     entering: Option<u64>,
     dungeon: Option<u64>,
     fight: Option<Fight>,
+    /// Pressed while there was no fight.
+    opening: VecDeque<Press>,
     done: VecDeque<Fight>,
     pub counts: Counts,
 }
@@ -370,6 +374,7 @@ impl Recorder {
             // A loading screen: another room, or the same one again.
             c if c == p.scene.command => {
                 self.finish();
+                self.opening.clear();
                 self.room += 1;
                 self.scene = m.int(p.scene.id);
                 self.dungeon = self.entering.take();
@@ -471,8 +476,16 @@ impl Recorder {
                 let by = m
                     .int(p.cast.caster)
                     .map_or(Who::Unknown, |id| self.who(id).0);
-                if let (Some(fight), Some(skill)) = (&mut self.fight, m.int(p.cast.skill)) {
-                    fight.presses.push(Press { at, by, skill });
+                let Some(skill) = m.int(p.cast.skill) else {
+                    return;
+                };
+                let press = Press { at, by, skill };
+                match &mut self.fight {
+                    Some(fight) => fight.presses.push(press),
+                    None => {
+                        self.opening.retain(|p| at - p.at <= OPENING_MS);
+                        self.opening.push_back(press);
+                    }
                 }
             }
             c if c == p.reaction.command => {
@@ -711,10 +724,15 @@ impl Recorder {
         };
         let team = self.team();
         let (room, scene, dungeon) = (self.room, self.scene, self.dungeon);
+        let opening = &mut self.opening;
         let fight = self.fight.get_or_insert_with(|| Fight {
             room,
             scene,
             dungeon,
+            presses: opening
+                .drain(..)
+                .filter(|p| at - p.at <= OPENING_MS)
+                .collect(),
             ..Fight::default()
         });
         if fight.team.is_empty() {

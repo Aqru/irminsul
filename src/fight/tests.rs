@@ -199,6 +199,32 @@ fn a_fight_ends_with_silence_a_loading_screen_or_the_game() {
 }
 
 #[test]
+fn what_was_pressed_just_before_the_first_hit_is_of_the_fight() {
+    let mut recorder = started();
+    let press = |recorder: &mut Recorder, at, skill| {
+        recorder.command(at, 20286, &m().int(5, skill).int(7, AYAKA_ENTITY).0);
+    };
+    press(&mut recorder, 1_000, 1);
+    press(&mut recorder, 7_000, 2);
+    press(&mut recorder, 9_700, 3);
+    recorder.command(10_000, UNION, &hit(AYAKA_ENTITY, 1.0, 1.0, 1).0);
+    press(&mut recorder, 10_500, 4);
+    // Another fight, and one after a loading screen.
+    press(&mut recorder, 29_000, 5);
+    recorder.command(30_000, UNION, &hit(AYAKA_ENTITY, 1.0, 1.0, 2).0);
+    recorder.command(31_000, 9390, &m().int(8, 3).0);
+    press(&mut recorder, 31_500, 6);
+    recorder.command(32_000, 9390, &m().int(8, 3).0);
+    recorder.command(32_500, UNION, &hit(AYAKA_ENTITY, 1.0, 1.0, 3).0);
+    recorder.finish();
+    let pressed: Vec<Vec<_>> = recorder
+        .take()
+        .map(|f| f.presses.iter().map(|p| p.skill).collect())
+        .collect();
+    assert_eq!(pressed, [vec![2, 3, 4], vec![5], vec![]]);
+}
+
+#[test]
 fn a_boss_with_the_number_of_the_dead_one_is_another() {
     let mut recorder = started();
     recorder.command(1000, UNION, &hit(AYAKA_ENTITY, 1000.0, 1000.0, 1).0);
