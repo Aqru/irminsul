@@ -25,7 +25,7 @@ const DELETE_DOUBT: Duration = Duration::from_secs(3);
 const MAX_LOGGED_SHAPES: usize = 300;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Value<'a> {
+pub enum Value<'a> {
     Varint(u64),
     Bytes(&'a [u8]),
     Fixed,
@@ -51,7 +51,7 @@ fn take<'a>(data: &mut &'a [u8], len: usize) -> Option<&'a [u8]> {
 }
 
 /// Any protobuf message without its schema; None if it is not one.
-fn fields(mut data: &[u8]) -> Option<Vec<(u32, Value<'_>)>> {
+pub fn fields(mut data: &[u8]) -> Option<Vec<(u32, Value<'_>)>> {
     let mut result = Vec::new();
     while !data.is_empty() {
         let key = varint(&mut data)?;
@@ -255,6 +255,12 @@ impl Live {
         }
         self.log_shape(known, command.command_id, &fields);
         Outcome::Nothing
+    }
+
+    /// Does a message name our items or characters?
+    pub fn is_ours(&mut self, data: &PlayerData, message: &[u8]) -> bool {
+        let known = self.known.get_or_insert_with(|| Known::new(data));
+        known.account.is_some() && fields(message).is_some_and(|f| known.shape(&f).is_some())
     }
 
     /// No deletion is in doubt: an action that eats items is known to its end.
