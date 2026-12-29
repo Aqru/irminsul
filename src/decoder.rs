@@ -10,8 +10,10 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use auto_artifactarium::{GamePacket, GameSniffer};
 
 use crate::quiet::{Repeats, before};
+use crate::stream::Stream;
 
 pub struct Decoder {
+    stream: Stream,
     sniffer: GameSniffer,
     said: Repeats,
 }
@@ -19,15 +21,34 @@ pub struct Decoder {
 impl Decoder {
     pub fn new(sniffer: GameSniffer) -> Self {
         Self {
+            stream: Stream::default(),
             sniffer,
             said: Repeats::default(),
         }
     }
 
+    /// Packets of the server that the capture missed since the login.
+    pub fn missed(&self) -> u64 {
+        self.stream.missed()
+    }
+
+    /// Is it from the server, and what is in it. One packet may let several go that waited for it; a
+    /// packet that waits itself counts as one that can't be read.
+    pub fn receive(&mut self, packet: Vec<u8>) -> Vec<(bool, GamePacket)> {
+        let packets = self.stream.receive(packet);
+        if packets.is_empty() {
+            return vec![(false, GamePacket::Commands(Vec::new()))];
+        }
+        let packets = packets.into_iter();
+        packets
+            .filter_map(|p| Some((p.from_server, self.read(p.ethernet)?)))
+            .collect()
+    }
+
     /// A broken packet counts as one that can't be read: many in a row, and the status says so.
     /// The sniffer stays, because a new one has no session key and could read nothing until the
     /// next login.
-    pub fn receive(&mut self, packet: Vec<u8>) -> Option<GamePacket> {
+    fn read(&mut self, packet: Vec<u8>) -> Option<GamePacket> {
         let sniffer = &mut self.sniffer;
         catch_unwind(AssertUnwindSafe(|| sniffer.receive_packet(packet))).unwrap_or_else(|panic| {
             if let Some(silent) = self.said.news("packet", reason(&*panic)) {
@@ -80,8 +101,8 @@ mod tests {
                 "the library has learnt it: this file is not needed any more"
             );
             assert!(matches!(
-                decoder.receive(packet),
-                Some(GamePacket::Commands(commands)) if commands.is_empty()
+                &decoder.receive(packet)[..],
+                [(_, GamePacket::Commands(commands))] if commands.is_empty()
             ));
         }
     }
@@ -97,8 +118,11 @@ mod tests {
         let mut handshake = [0; 20];
         handshake[3] = 0xff;
         assert!(matches!(
-            decoder.receive(from_game(&handshake)),
-            Some(GamePacket::Connection(ConnectionPacket::HandshakeRequested))
+            decoder.receive(from_game(&handshake))[..],
+            [(
+                _,
+                GamePacket::Connection(ConnectionPacket::HandshakeRequested)
+            )]
         ));
     }
 }

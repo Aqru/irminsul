@@ -17,10 +17,10 @@ use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
 use crate::app::SavedAppState;
-use crate::capture::{BackendType, CaptureError, PORT_RANGE, create_capture};
+use crate::capture::{BackendType, CaptureError, create_capture};
 use crate::decoder::Decoder;
 use crate::follow::Follow;
-use crate::live::{Live, Outcome, from_server};
+use crate::live::{Live, Outcome};
 use crate::player_data::PlayerData;
 use crate::tally::Tally;
 use crate::{APP_ID, AppState, DataUpdated, Message, State, quiet};
@@ -199,13 +199,19 @@ impl Monitor {
     }
 
     pub(crate) fn handle_packet(&mut self, packet: Vec<u8>, now: Instant) {
-        let from_server = from_server(&packet, PORT_RANGE);
         if let Some(follow) = &mut self.follow {
             follow.on_traffic(now);
         }
-        let Some(packet) = self.decoder.receive(packet) else {
-            return;
-        };
+        let packets = self.decoder.receive(packet);
+        if let Some(follow) = &mut self.follow {
+            follow.on_missed(self.decoder.missed());
+        }
+        for (from_server, packet) in packets {
+            self.handle_game_packet(from_server, packet, now);
+        }
+    }
+
+    fn handle_game_packet(&mut self, from_server: bool, packet: GamePacket, now: Instant) {
         if let Some(follow) = &mut self.follow {
             follow.on_packet(&packet, now);
             if matches!(

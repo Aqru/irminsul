@@ -88,27 +88,6 @@ fn message(data: &[u8]) -> GameCommand {
     }
 }
 
-/// Was this captured packet sent by the server?
-pub fn from_server(ethernet: &[u8], ports: (u16, u16)) -> bool {
-    fn source_port(ethernet: &[u8]) -> Option<u16> {
-        let mut at = 12;
-        let mut kind = ethernet.get(at..at + 2)?;
-        // VLAN tags.
-        while kind == [0x81, 0x00] || kind == [0x88, 0xa8] {
-            at += 4;
-            kind = ethernet.get(at..at + 2)?;
-        }
-        let ip = ethernet.get(at + 2..)?;
-        let udp = match kind {
-            [0x08, 0x00] => usize::from(ip.first()? & 0x0f) * 4,
-            [0x86, 0xdd] => 40,
-            _ => return None,
-        };
-        Some(u16::from_be_bytes(ip.get(udp..udp + 2)?.try_into().ok()?))
-    }
-    source_port(ethernet).is_some_and(|port| (ports.0..=ports.1).contains(&port))
-}
-
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Outcome {
     /// Not about the stash, or not certain.
@@ -1265,20 +1244,5 @@ pub(crate) mod tests {
         let shape = known.shape(&fields(&body.0).unwrap()).unwrap();
         assert_eq!(shape, "4:avatar, 5:number, 6:<1:equip>");
         assert_eq!(known.shape(&fields(&m().int(1, 5).0).unwrap()), None);
-    }
-
-    #[test]
-    fn packets_of_the_server_only() {
-        let packet = |source: u16, target: u16| {
-            let mut p = vec![0; 12];
-            p.extend([0x08, 0x00, 0x45]);
-            p.extend([0; 19]);
-            p.extend(source.to_be_bytes());
-            p.extend(target.to_be_bytes());
-            p
-        };
-        assert!(from_server(&packet(22101, 50000), (22101, 22102)));
-        assert!(!from_server(&packet(50000, 22101), (22101, 22102)));
-        assert!(!from_server(&[0; 5], (22101, 22102)));
     }
 }

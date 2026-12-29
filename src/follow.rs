@@ -76,6 +76,9 @@ struct Status<'a> {
     uid: Option<u64>,
     /// When the game was last heard, up to [`TRAFFIC_STEP`] behind. No phase says that it was closed.
     game_at: Option<i64>,
+    /// Packets of the server since the login that the capture missed: a change in them is not in the
+    /// stash until the next login.
+    missed: u64,
     /// Another build than the dashboard's own is replaced when nobody plays.
     exe: Option<PathBuf>,
     error: Option<&'a str>,
@@ -88,6 +91,7 @@ pub struct Follow {
     saved_at: Option<i64>,
     uid: Option<u64>,
     game_at: Option<(Instant, i64)>,
+    missed: u64,
     last_export: Option<String>,
 
     login_at: Option<Instant>,
@@ -119,6 +123,7 @@ impl Follow {
             saved_at: None,
             uid: None,
             game_at: None,
+            missed: 0,
             last_export: None,
             login_at: None,
             unreadable_packets: 0,
@@ -154,6 +159,22 @@ impl Follow {
         {
             self.game_at = Some((now, Utc::now().timestamp_millis()));
         }
+    }
+
+    /// How many since the login, after every packet.
+    pub fn on_missed(&mut self, missed: u64) {
+        if self.missed == missed {
+            return;
+        }
+        // The first one is said at once, the number goes along with the heartbeat.
+        if missed == 0 {
+            tracing::info!("the last game: {} packets were missed", self.missed);
+            self.status_at = None;
+        } else if self.missed == 0 {
+            tracing::warn!("the capture has missed a packet: the stash may be incomplete");
+            self.status_at = None;
+        }
+        self.missed = missed;
     }
 
     /// Every captured packet that belongs to the game, after decoding.
@@ -333,6 +354,7 @@ impl Follow {
             pending: self.live && self.changed_at.is_some(),
             uid: self.uid,
             game_at: self.game_at.map(|(_, at)| at),
+            missed: self.missed,
             exe: std::env::current_exe().ok(),
             error: self.error.as_deref(),
         };
