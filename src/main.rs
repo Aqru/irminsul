@@ -36,6 +36,7 @@ mod stream;
 mod tally;
 mod theater;
 mod today;
+mod turn;
 mod update;
 mod wish;
 
@@ -71,6 +72,7 @@ pub enum Message {
     DownloadAcknowledged,
     StartCapture,
     StopCapture,
+    RecordFights(bool),
     ExportGenshinOptimizer(ExportSettings, oneshot::Sender<Result<String>>),
 }
 
@@ -97,10 +99,27 @@ impl Default for DataUpdated {
     }
 }
 
+/// The fights, as the window tells about them.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Fights {
+    #[default]
+    Off,
+    /// The game has not named the team yet: it does after a login.
+    Waits,
+    Records,
+    /// This version of the game calls everything by other numbers.
+    Lost,
+}
+
 #[derive(Clone, Debug)]
 pub struct AppState {
     state: State,
     capturing: bool,
+    /// Another program listens to the game, so this one does not.
+    taken: bool,
+    fights: Fights,
+    /// Since the start.
+    fights_saved: usize,
     updated: DataUpdated,
 }
 
@@ -109,6 +128,9 @@ impl AppState {
         AppState {
             state: State::Starting,
             capturing: false,
+            taken: false,
+            fights: Fights::Off,
+            fights_saved: 0,
             updated: DataUpdated::new(),
         }
     }
@@ -256,6 +278,13 @@ fn log_dir() -> Result<PathBuf> {
     let mut dir = eframe::storage_dir(APP_ID).context("Storage dir not found")?;
     dir.push("log");
     println!("Log folder: {}", dir.display());
+    Ok(dir)
+}
+
+/// Where the window writes the fights. The dashboard looks for them here.
+fn fights_dir() -> Result<PathBuf> {
+    let mut dir = eframe::storage_dir(APP_ID).context("Storage dir not found")?;
+    dir.push("fights");
     Ok(dir)
 }
 

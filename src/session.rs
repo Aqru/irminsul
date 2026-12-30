@@ -517,3 +517,113 @@ async fn nobody_listens_without_the_game() {
     assert_eq!(pc.status("listening"), false);
     assert_eq!(pc.status("phase"), "saved", "the stash is still here");
 }
+
+/// Two on one computer: the second one waits, says why, and begins by itself when the first leaves.
+#[tokio::test]
+async fn only_one_listens_to_the_game() {
+    use crate::turn;
+    let mut pc = Pc::new().await;
+    let window = turn::take(&pc.monitor.listens_name).unwrap();
+    pc.monitor.is_game_open = || Some(true);
+    pc.monitor.watch_game();
+    pc.wait(1);
+    assert_eq!(pc.status("listening"), false);
+    assert_eq!(pc.status("taken"), true);
+    assert_eq!(pc.status("takenRecords"), false);
+    assert_eq!(pc.status("phase"), "waiting", "it is not a failure");
+
+    let records = turn::take(&pc.monitor.records_name).unwrap();
+    pc.monitor.watch_game();
+    pc.wait(1);
+    assert_eq!(pc.status("takenRecords"), true);
+
+    drop((window, records));
+    pc.monitor.watch_game();
+    pc.wait(1);
+    assert_eq!(pc.status("listening"), true);
+    assert_eq!(pc.status("taken"), false);
+    assert!(turn::is_taken(&pc.monitor.listens_name), "now it is ours");
+
+    pc.monitor.is_game_open = || Some(false);
+    pc.monitor.watch_game();
+    assert!(!turn::is_taken(&pc.monitor.listens_name));
+}
+
+/// With a window there is no folder of the dashboard: the player ticks the fights there.
+#[tokio::test]
+async fn a_window_records_the_fights_when_ticked() {
+    use crate::fight::tests::{
+        APPEAR, AYAKA_ENTITY, PROPERTIES, TEAM, UNION, enemy, health, hit, team,
+    };
+    use crate::{Fights, Message, turn};
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("fights");
+    let (_ui_tx, ui_rx) = mpsc::unbounded_channel();
+    let (state_tx, state) = watch::channel(AppState::new());
+    let (_log_tx, log_rx) = watch::channel(false);
+    let monitor = Monitor::new(state_tx, ui_rx, log_rx, BackendType::Pcap, None);
+    let mut window = monitor.await.unwrap().fights_to(folder.clone());
+    let files = || fs::read_dir(&folder).map_or(0, Iterator::count);
+    let at = chrono::Utc::now().timestamp_millis();
+    let said = || (state.borrow().fights, state.borrow().fights_saved);
+
+    // Genshin Lab listens.
+    let other = turn::take(&window.listens_name).unwrap();
+    window.handle_ui_msg(Message::StartCapture);
+    assert!(state.borrow().taken && !state.borrow().capturing);
+    drop(other);
+    window.window_tick(at);
+    assert!(!state.borrow().taken);
+
+    window.handle_ui_msg(Message::StartCapture);
+    assert!(state.borrow().capturing);
+    window.window_tick(at);
+    assert_eq!(said(), (Fights::Off, 0));
+    assert!(!turn::is_taken(&window.records_name));
+
+    window.handle_ui_msg(Message::RecordFights(true));
+    window.window_tick(at);
+    assert_eq!(said(), (Fights::Waits, 0));
+    assert!(turn::is_taken(&window.records_name));
+
+    let mut server = Server::new();
+    let get = |window: &mut Monitor, packets: Vec<Vec<u8>>| {
+        for packet in packets {
+            window.handle_packet(packet, Instant::now());
+        }
+    };
+    get(&mut window, vec![Server::handshake()]);
+    get(&mut window, server.token());
+    let mut game = server.game();
+    let mut fight = |window: &mut Monitor, server: &mut Server| {
+        get(window, server.command(TEAM, team()));
+        get(window, server.command(APPEAR, enemy(1000.0)));
+        get(
+            window,
+            game.command(UNION, hit(AYAKA_ENTITY, 100.0, 100.0, 1)),
+        );
+        get(
+            window,
+            server.command(UNION, hit(AYAKA_ENTITY, 100.0, 110.0, 1)),
+        );
+        get(window, server.command(PROPERTIES, health(890.0)));
+    };
+    fight(&mut window, &mut server);
+    window.window_tick(at);
+    assert_eq!(said(), (Fights::Records, 0));
+    assert_eq!(files(), 0, "the fight goes on");
+
+    // Stopped in the middle: what there is of the fight is kept.
+    window.handle_ui_msg(Message::StopCapture);
+    window.window_tick(at);
+    assert_eq!((said().1, files()), (1, 1));
+    assert!(!turn::is_taken(&window.records_name));
+    assert!(!turn::is_taken(&window.listens_name));
+
+    window.handle_ui_msg(Message::StartCapture);
+    window.handle_ui_msg(Message::RecordFights(false));
+    fight(&mut window, &mut server);
+    window.window_tick(at);
+    assert_eq!(said(), (Fights::Off, 1), "the number is not forgotten");
+    assert_eq!(files(), 1);
+}
