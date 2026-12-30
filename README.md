@@ -3,9 +3,67 @@
 > `main` mirrors the original. `lab` holds the changes, one pull request per change. The changes were written with AI tools.
 > The license is the same, [MIT](LICENSE). Please do not report problems of this version to the author of Irminsul.
 >
-> The changes only read network traffic. They send nothing, do not touch the game and do not press anything in it.
+> [What this program reads and what it does not do](#what-this-program-reads-and-what-it-does-not-do), also [in Russian](README.ru.md).
 
 ![Screenshot](docs/src/images/main-window.webp)
+
+# What this program reads and what it does not do
+
+The game receives the list of your characters and items from its server. This program reads that exchange on your own computer and saves the list to a file. It sends nothing to the game or its server.
+
+This describes the `lab` branch as of December 30, 2026.
+
+## What it reads
+
+- **The traffic between the game and its server** on this computer: UDP, ports 22101 and 22102. It is encrypted. The program watches the start of the session, gets the session key and decrypts the messages in memory. It ships with a set of keys for this, `keys/gi.json`.
+- From these messages it picks out characters, weapons, artifacts, materials and achievements. Two more parts are read only when they are turned on: fights and your Imaginarium Theater run. Irminsul does not turn them on by itself. The program that runs it in the background can: ours turns on fights together with the items and leaves the Theater off. Each part can be turned off separately. The other messages also pass through memory, but their contents are not saved.
+- **The game’s log and web cache**, only when run with a window. It looks there for your wish history link so that you can copy it.
+- **The names of running programs**, only in the background. This is how it knows whether the game is open. While the game is closed, it does not listen to the network.
+
+## What it does not do
+
+- It does not read or change the game’s memory.
+- It does not change the game’s files.
+- It does not send packets to the game server or alter them.
+- It does not press anything or play for you.
+- It does not ask for your login or password.
+- It does not send what it reads to anyone, including us. We have no server.
+
+## When it goes online
+
+- **In the background** (`--headless`, `--without-npcap`): never.
+- **With a window**: only to check the wish history link it found, with a request to HoYoverse’s server.
+
+## Why it needs admin rights
+
+Windows does not let a program read network traffic without them. The one exception is running in the background with Npcap installed.
+
+In the background without Npcap, Windows hands the program all network traffic of the computer, not only the game’s. Anything outside the game’s ports is dropped at once.
+
+## What stays on disk
+
+- The exported list, where you saved it. In the background it is `genshin_export_auto.json`, with a status file next to it that contains your UID.
+- If fight recording is on, a `fights` folder next to it has one file per fight: hits, skills used (including the 5 seconds before the first hit), character swaps, the team’s health, stats and effects, enemies and their health, and the gear of the characters in the fight. It contains no UID or nicknames, and other players’ characters are not named. The last 500 fights are kept.
+- If reading the Theater is on, there is a `theater.json` file next to it: the act, Fantasia Flowers, refreshes, cards, characters and blessings of the run. It contains no UID or nicknames, and only the latest state is kept.
+- Logs for 7 days: `%APPDATA%\Irminsul\data\log`, or `C:\ProgramData\GenshinLab\log` in the background without Npcap. They do not contain your items.
+- The wish history link is not written to the log, because it holds a temporary key.
+- If you turn on “Log raw packets”, the decrypted messages are written to a file. It is off by default.
+
+## How to stop and remove it
+
+Close the window. In the background it exits by itself about a minute after the program that started it is closed. To remove everything, delete the program, the files you saved, and the folders `%APPDATA%\Irminsul` and `C:\ProgramData\GenshinLab`.
+
+## Risk
+
+HoYoverse has not approved this program. The [Terms of Service](https://genshin.hoyoverse.com/en/company/terms) prohibit reverse engineering and any use that is not expressly allowed. HoYoverse may restrict an account at its own discretion.
+
+The program changes nothing in the game and does not act in it. We still cannot promise that you will not be penalized for using it. The decision is yours.
+
+## Who we are
+
+This is a hobby project. It is not affiliated with HoYoverse or COGNOSPHERE, and they have not reviewed or endorsed it. Genshin Impact and all game content belong to them.
+
+If you are from HoYoverse and have concerns about anything here, please open an issue in this repository.
 
 # Resources
 
