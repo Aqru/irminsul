@@ -88,6 +88,12 @@ impl PlayerData {
         })
     }
 
+    /// The id of the character: a guid says nothing outside of this account.
+    pub fn character(&self, guid: u64) -> Option<u32> {
+        let avatar = self.characters.iter().find(|avatar| avatar.guid == guid)?;
+        Some(avatar.avatar_id)
+    }
+
     pub fn new(game_data: AnimeGameData) -> Self {
         Self {
             game_data,

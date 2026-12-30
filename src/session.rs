@@ -393,6 +393,47 @@ async fn the_fights_are_recorded_only_when_asked() {
     assert_eq!(pc.status("phase"), "saved", "the stash is not disturbed");
 }
 
+/// Only the run is read, and only after the player has asked for it.
+#[tokio::test]
+async fn the_theater_is_read_only_when_asked() {
+    use crate::theater::FILE;
+    use crate::theater::tests::{GUID, THEATER, run, table};
+    let game = Game::new();
+    let (mut pc, mut server) = (Pc::new().await, Server::new());
+    pc.login(&mut server, &game, 1);
+    pc.wait(4);
+    let state = |flowers| m().msg(12, run(flowers, table()));
+    pc.get(server.command(THEATER, state(155)));
+    pc.wait(1);
+    assert!(pc.read(FILE).is_none());
+
+    // In the middle of the game: the next change is enough.
+    pc.monitor
+        .take_parts(Parts::read("run stash theater").unwrap());
+    let mine = run(95, table()).msg(12, m().int(14, AYAKA_GUID).int(10, 2));
+    pc.get(server.command(THEATER, m().msg(12, mine)));
+    pc.wait(1);
+    let file = pc.read(FILE).unwrap();
+    assert_eq!(file["flowers"], 95);
+    assert_eq!(file["unverified"]["team"][2]["id"], AYAKA);
+    assert_eq!(pc.status("theaterLost"), false);
+    assert_eq!(pc.status("reads"), serde_json::json!(["stash", "theater"]));
+    let text = file.to_string();
+    for secret in [GUID, AYAKA_GUID, 700_000_001] {
+        assert!(!text.contains(&secret.to_string()));
+    }
+
+    pc.get(server.command(THEATER, m().msg(12, m().int(2, 99))));
+    pc.wait(1);
+    assert_eq!(pc.status("theaterLost"), true);
+    pc.monitor.take_parts(Parts::STASH);
+    pc.get(server.command(THEATER, state(35)));
+    pc.wait(1);
+    assert_eq!(pc.status("theaterLost"), false);
+    assert_eq!(pc.read(FILE).unwrap()["flowers"], 95);
+    assert_eq!(pc.status("phase"), "saved", "the stash is not disturbed");
+}
+
 /// Off means off: nothing of the login is kept, and what was kept before is forgotten.
 #[tokio::test]
 async fn a_part_that_is_off_is_not_read() {
