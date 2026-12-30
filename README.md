@@ -63,6 +63,8 @@ The program changes nothing in the game and does not act in it. We still cannot 
 
 This is a hobby project. It is not affiliated with HoYoverse or COGNOSPHERE, and they have not reviewed or endorsed it. Genshin Impact and all game content belong to them.
 
+If you are from HoYoverse and have concerns about anything here, please open an issue in this repository.
+
 # Resources
 
 - [Docs](https://konkers.github.io/irminsul)
