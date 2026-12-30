@@ -1,4 +1,6 @@
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anime_game_data::{AnimeGameData, Property, SkillType};
 use anyhow::Result;
@@ -39,6 +41,8 @@ pub struct PlayerData {
     pub(crate) items: Vec<Item>,
 
     pub(crate) character_equip_guid_map: HashMap<u64, u32>,
+    /// Materials that were left out of the last export for their name.
+    clashes: AtomicUsize,
 }
 
 /// The quest that makes this character stronger is done ("Witch's Homework", "Witch's Revelation").
@@ -101,6 +105,7 @@ impl PlayerData {
             characters: Vec::new(),
             items: Vec::new(),
             character_equip_guid_map: HashMap::new(),
+            clashes: AtomicUsize::new(0),
         }
     }
 
@@ -409,19 +414,47 @@ impl PlayerData {
     }
 
     pub fn export_genshin_optimizer_materials(&self) -> BTreeMap<String, u32> {
-        self.items
-            .iter()
-            .filter_map(|item| {
-                if !item.has_material() {
-                    return None;
-                }
-                let material = item.material();
-                let name = self.game_data.get_material(item.item_id).ok()?;
-
-                Some((good::to_good_key(name), material.count))
-            })
-            .collect()
+        let named = self.items.iter().filter_map(|item| {
+            if !item.has_material() {
+                return None;
+            }
+            let name = self.game_data.get_material(item.item_id).ok()?;
+            Some((good::to_good_key(name), item.item_id, item.material().count))
+        });
+        let (materials, clashes) = by_name(named);
+        // After every change of the stash: only when it is something new.
+        if self.clashes.swap(clashes, Ordering::Relaxed) != clashes {
+            tracing::info!("materials with the name of another one: {clashes}");
+        }
+        materials
     }
+}
+
+/// The format knows a material by its name only, and a quest item or a card back may be called the same.
+/// The real one has the smaller id. Counts are not added up: the other one is not a material.
+/// Also how many had to give way.
+fn by_name(named: impl Iterator<Item = (String, u32, u32)>) -> (BTreeMap<String, u32>, usize) {
+    let mut all: BTreeMap<String, (u32, u32)> = BTreeMap::new();
+    let mut clashes = 0;
+    for (name, id, count) in named {
+        match all.entry(name) {
+            Entry::Vacant(free) => {
+                free.insert((id, count));
+            }
+            Entry::Occupied(mut taken) => {
+                let was = taken.get().0;
+                clashes += usize::from(was != id);
+                if id <= was {
+                    taken.insert((id, count));
+                }
+            }
+        }
+    }
+    let materials = all
+        .into_iter()
+        .map(|(name, (_, count))| (name, count))
+        .collect();
+    (materials, clashes)
 }
 
 #[cfg(test)]
@@ -440,6 +473,21 @@ mod tests {
                 .add_length_delimited(*field, bytes.to_vec());
         }
         avatar
+    }
+
+    #[test]
+    fn of_two_materials_with_one_name_the_smaller_id_stays() {
+        let named = |all: &[(&str, u32, u32)]| {
+            by_name(
+                all.iter()
+                    .map(|&(name, id, count)| (name.into(), id, count)),
+            )
+        };
+        let (real, quest, other) = (("Cecilia", 7, 40), ("Cecilia", 900, 1), ("Mora", 8, 5));
+        let right = BTreeMap::from([("Cecilia".to_string(), 40), ("Mora".to_string(), 5)]);
+        assert_eq!(named(&[real, quest, other]), (right.clone(), 1));
+        assert_eq!(named(&[quest, other, real]), (right, 1));
+        assert_eq!(named(&[other]).1, 0);
     }
 
     #[test]
