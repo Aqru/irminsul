@@ -4,13 +4,15 @@
 //! only choose from a closed list. A part that is not named is not read, not only not shown.
 
 /// Every part this build can read. A new one is off until the file names it.
-const KNOWN: [&str; 2] = ["stash", "fights"];
+const KNOWN: [&str; 3] = ["stash", "fights", "theater"];
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Parts {
     pub stash: bool,
     /// Every fight, a file for each.
     pub fights: bool,
+    /// The run of the Imaginarium Theater.
+    pub theater: bool,
     /// Asked for, but this build does not know how. At most [`UNKNOWN`] of them.
     pub unknown: Vec<String>,
 }
@@ -21,6 +23,7 @@ impl Parts {
     pub const STASH: Self = Self {
         stash: true,
         fights: false,
+        theater: false,
         unknown: Vec::new(),
     };
 
@@ -44,12 +47,13 @@ impl Parts {
         Some(Self {
             stash: words.contains(&"stash"),
             fights: words.contains(&"fights"),
+            theater: words.contains(&"theater"),
             unknown,
         })
     }
 
     pub fn names(&self) -> Vec<&'static str> {
-        let on = [self.stash, self.fights];
+        let on = [self.stash, self.fights, self.theater];
         KNOWN
             .into_iter()
             .zip(on)
@@ -70,14 +74,17 @@ mod tests {
     fn only_what_is_named() {
         assert_eq!(Parts::read("run stash\n"), Some(Parts::STASH));
         assert_eq!(Parts::read("run"), Some(Parts::STASH), "an older dashboard");
-        let more = Parts::read("run theater stash").unwrap();
+        let more = Parts::read("run today stash").unwrap();
         assert!(more.stash);
-        assert_eq!(more.unknown, ["theater"]);
-        let other = Parts::read("run theater").unwrap();
+        assert_eq!(more.unknown, ["today"]);
+        let other = Parts::read("run today").unwrap();
         assert!(other.is_empty(), "the stash was not asked for");
         let fights = Parts::read("run fights").unwrap();
         assert!(fights.fights && !fights.stash);
         assert_eq!(fights.names(), ["fights"]);
+        let theater = Parts::read("run theater").unwrap();
+        assert!(theater.theater && !theater.stash && !theater.fights);
+        assert_eq!(theater.names(), ["theater"]);
     }
 
     #[test]

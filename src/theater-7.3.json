@@ -1,0 +1,14 @@
+{
+  "game": "7.3",
+  "command": 4999,
+  "run": 12,
+  "act": 2,
+  "passed": 10,
+  "flowers": 9,
+  "waiting": {"list": 1, "id": 14},
+  "team": {"list": 12, "guid": 14, "spent": 10},
+  "blessings": {"list": 7, "branch": 1, "step": 2},
+  "table": 15,
+  "refreshes": 6,
+  "cards": {"list": 13, "what": 2, "id": 2, "tag": 3, "price": 14}
+}

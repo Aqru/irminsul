@@ -84,6 +84,8 @@ struct Status<'a> {
     missed: u64,
     /// The fights are asked for and can't be read: the numbers of this version of the game are not known.
     fights_lost: bool,
+    /// The same about the run of the Theater.
+    theater_lost: bool,
     /// The game is open. Null: nobody can tell on this PC.
     game: Option<bool>,
     /// The network is being read right now.
@@ -105,6 +107,7 @@ pub struct Follow {
     game_at: Option<(Instant, i64)>,
     missed: u64,
     fights_lost: bool,
+    theater_lost: bool,
     last_export: Option<String>,
     game: Option<bool>,
     listening: bool,
@@ -145,6 +148,7 @@ impl Follow {
             game_at: None,
             missed: 0,
             fights_lost: false,
+            theater_lost: false,
             last_export: None,
             game: None,
             listening: false,
@@ -235,7 +239,6 @@ impl Follow {
         }
     }
 
-    /// How many since the login, after every packet.
     pub fn on_fights(&mut self, lost: bool) {
         if lost && !self.fights_lost {
             tracing::warn!("fights: they can't be read in this version of the game");
@@ -243,6 +246,14 @@ impl Follow {
         self.fights_lost = lost;
     }
 
+    pub fn on_theater(&mut self, lost: bool) {
+        if self.theater_lost != lost {
+            self.theater_lost = lost;
+            self.status_at = None;
+        }
+    }
+
+    /// How many since the login, after every packet.
     pub fn on_missed(&mut self, missed: u64) {
         if self.missed == missed {
             return;
@@ -443,6 +454,7 @@ impl Follow {
             game_at: self.game_at.map(|(_, at)| at),
             missed: self.missed,
             fights_lost: self.fights_lost,
+            theater_lost: self.theater_lost,
             game: self.game,
             listening: self.listening,
             reads: self.parts.names(),

@@ -34,6 +34,7 @@ mod quiet;
 mod session;
 mod stream;
 mod tally;
+mod theater;
 mod update;
 mod wish;
 
