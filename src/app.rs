@@ -775,7 +775,7 @@ impl IrminsulApp {
             |ui| {
                 if ui.button("New GitHub Issue").clicked() {
                     ui.ctx().open_url(OpenUrl::new_tab(
-                        "https://github.com/konkers/irminsul/issues/new",
+                        "https://github.com/Aqru/irminsul/issues/new",
                     ));
                     ui.close()
                 }
