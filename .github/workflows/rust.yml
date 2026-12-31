@@ -53,7 +53,7 @@ jobs:
       - run: rustup component add clippy
       - run: cargo check --release ${{ matrix.rust_features }} --locked
       - run: cargo fmt --check
-      - run: cargo test --release ${{ matrix.rust_features }} --locked
+      - run: cargo test --release --workspace ${{ matrix.rust_features }} --locked
         env:
           LIB: ${{ github.workspace }}/Lib/x64/
       - run: cargo clippy --release ${{ matrix.rust_features }} --locked -- -Dwarnings
