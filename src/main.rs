@@ -35,6 +35,7 @@ mod session;
 mod stream;
 mod tally;
 mod theater;
+mod today;
 mod update;
 mod wish;
 
