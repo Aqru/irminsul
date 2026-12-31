@@ -86,6 +86,8 @@ struct Status<'a> {
     fights_lost: bool,
     /// The same about the run of the Theater.
     theater_lost: bool,
+    /// The same about what is left to do today.
+    today_lost: bool,
     /// The game is open. Null: nobody can tell on this PC.
     game: Option<bool>,
     /// The network is being read right now.
@@ -112,6 +114,7 @@ pub struct Follow {
     missed: u64,
     fights_lost: bool,
     theater_lost: bool,
+    today_lost: bool,
     last_export: Option<String>,
     game: Option<bool>,
     listening: bool,
@@ -155,6 +158,7 @@ impl Follow {
             missed: 0,
             fights_lost: false,
             theater_lost: false,
+            today_lost: false,
             last_export: None,
             game: None,
             listening: false,
@@ -272,6 +276,13 @@ impl Follow {
         }
     }
 
+    pub fn on_today(&mut self, lost: bool) {
+        if self.today_lost != lost {
+            self.today_lost = lost;
+            self.status_at = None;
+        }
+    }
+
     /// How many since the login, after every packet.
     pub fn on_missed(&mut self, missed: u64) {
         if self.missed == missed {
@@ -329,6 +340,10 @@ impl Follow {
     }
 
     /// Written down before the export, so whoever reads a new stash already sees whose it is.
+    pub fn account(&self) -> Option<u64> {
+        self.uid
+    }
+
     pub fn on_account(&mut self, uid: Option<u64>) {
         self.uid = uid;
         self.write_status();
@@ -474,6 +489,7 @@ impl Follow {
             missed: self.missed,
             fights_lost: self.fights_lost,
             theater_lost: self.theater_lost,
+            today_lost: self.today_lost,
             game: self.game,
             listening: self.listening,
             taken: self.taken.is_some(),

@@ -197,6 +197,10 @@ impl Monitor {
         }
         if parts.today != self.today.is_some() {
             self.today = parts.today.then(|| Today::new(follow.dir()));
+            if let Some(today) = &mut self.today {
+                today.on_account(follow.account());
+            }
+            follow.on_today(false);
         }
         follow.on_parts(parts);
         self.record_fights(fights);
@@ -218,6 +222,9 @@ impl Monitor {
             }
             if let Some(theater) = &mut self.theater {
                 theater.on_game_closed();
+            }
+            if let Some(today) = &mut self.today {
+                today.on_game_closed();
             }
         }
         let Some(follow) = &mut self.follow else {
@@ -355,6 +362,9 @@ impl Monitor {
         if let Some(theater) = &self.theater {
             follow.on_theater(theater.is_lost(Utc::now().timestamp_millis()));
         }
+        if let Some(today) = &self.today {
+            follow.on_today(today.is_lost(Utc::now().timestamp_millis()));
+        }
         let retry = follow.take_capture_retry(now);
         follow.tick(now);
         if retry && self.capture_cancel_token.is_none() {
@@ -446,7 +456,7 @@ impl Monitor {
                     theater.on_login(Utc::now().timestamp_millis());
                 }
                 if let Some(today) = &mut self.today {
-                    today.on_login();
+                    today.on_login(Utc::now().timestamp_millis());
                 }
             }
         }
@@ -506,7 +516,11 @@ impl Monitor {
                 if let Some(follow) = &mut self.follow {
                     follow.on_items(now);
                     if follow.has_snapshot() {
-                        follow.on_account(self.live.on_snapshot(&self.player_data));
+                        let uid = self.live.on_snapshot(&self.player_data);
+                        follow.on_account(uid);
+                        if let Some(today) = &mut self.today {
+                            today.on_account(uid);
+                        }
                     }
                 }
                 has_new_data = true;
@@ -517,7 +531,11 @@ impl Monitor {
                 if let Some(follow) = &mut self.follow {
                     follow.on_characters(now);
                     if follow.has_snapshot() {
-                        follow.on_account(self.live.on_snapshot(&self.player_data));
+                        let uid = self.live.on_snapshot(&self.player_data);
+                        follow.on_account(uid);
+                        if let Some(today) = &mut self.today {
+                            today.on_account(uid);
+                        }
                     }
                 }
                 has_new_data = true;
