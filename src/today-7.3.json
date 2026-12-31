@@ -1,5 +1,6 @@
 {
   "game": "7.3",
+  "union": {"command": 4746, "item": 10, "id": 10, "body": 1},
   "resin": {"command": 6427, "list": 8, "key": 1, "is": 10020, "value": 2, "count": 4},
   "clock": {"command": 6662, "value": 5, "next": 6},
   "commissions": {"command": 26810, "done": 2},

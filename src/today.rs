@@ -29,12 +29,22 @@ const STARS: u64 = 36;
 #[derive(Deserialize)]
 struct Fields {
     game: String,
+    union: UnionAt,
     resin: ResinAt,
     clock: ClockAt,
     commissions: CommissionsAt,
     abyss: AbyssAt,
     theater: TheaterAt,
     stygian: StygianAt,
+}
+
+/// A bundle: other messages, each with its number.
+#[derive(Deserialize)]
+struct UnionAt {
+    command: u16,
+    item: u32,
+    id: u32,
+    body: u32,
 }
 
 /// One of the many properties of the player.
@@ -272,6 +282,22 @@ impl Today {
     }
 
     pub fn on_command(&mut self, at: i64, command: u16, body: &[u8]) {
+        let union = &FIELDS.union;
+        if command != union.command {
+            self.read(at, command, || Message::new(body));
+            return;
+        }
+        for item in Message::new(body)
+            .into_iter()
+            .flat_map(|m| m.messages(union.item))
+        {
+            if let Some(id) = item.int(union.id).and_then(|id| u16::try_from(id).ok()) {
+                self.read(at, id, || item.message(union.body));
+            }
+        }
+    }
+
+    fn read<'a>(&mut self, at: i64, command: u16, body: impl FnOnce() -> Option<Message<'a>>) {
         let f = &*FIELDS;
         let known = [
             f.resin.command,
@@ -284,7 +310,7 @@ impl Today {
         if !known.contains(&command) {
             return;
         }
-        let Some(body) = Message::new(body) else {
+        let Some(body) = body() else {
             return;
         };
         let state = &mut self.state;
@@ -351,6 +377,7 @@ pub mod tests {
     use serde_json::{Value, json};
 
     use super::*;
+    use crate::fight::tests::UNION;
     use crate::live::tests::{Msg, m};
 
     /// Made by hand, all the numbers are invented.
@@ -398,6 +425,15 @@ pub mod tests {
         fn file(&self) -> Value {
             serde_json::from_slice(&fs::read(self.dir.path().join(FILE)).unwrap()).unwrap()
         }
+    }
+
+    #[test]
+    fn a_message_in_a_bundle_is_heard() {
+        let mut pc = Pc::new();
+        pc.login();
+        let item = m().msg(1, resin(120)).int(10, RESIN.into());
+        pc.get(NOON + 1000, UNION, m().msg(10, item));
+        assert_eq!(pc.file()["resin"], json!({"value": 120, "at": NOON + 1000}));
     }
 
     #[test]
