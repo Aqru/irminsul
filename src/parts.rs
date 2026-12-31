@@ -4,7 +4,7 @@
 //! only choose from a closed list. A part that is not named is not read, not only not shown.
 
 /// Every part this build can read. A new one is off until the file names it.
-const KNOWN: [&str; 3] = ["stash", "fights", "theater"];
+const KNOWN: [&str; 4] = ["stash", "fights", "theater", "today"];
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Parts {
@@ -13,6 +13,8 @@ pub struct Parts {
     pub fights: bool,
     /// The run of the Imaginarium Theater.
     pub theater: bool,
+    /// Resin, commissions and the seasons.
+    pub today: bool,
     /// Asked for, but this build does not know how. At most [`UNKNOWN`] of them.
     pub unknown: Vec<String>,
 }
@@ -24,6 +26,7 @@ impl Parts {
         stash: true,
         fights: false,
         theater: false,
+        today: false,
         unknown: Vec::new(),
     };
 
@@ -48,12 +51,13 @@ impl Parts {
             stash: words.contains(&"stash"),
             fights: words.contains(&"fights"),
             theater: words.contains(&"theater"),
+            today: words.contains(&"today"),
             unknown,
         })
     }
 
     pub fn names(&self) -> Vec<&'static str> {
-        let on = [self.stash, self.fights, self.theater];
+        let on = [self.stash, self.fights, self.theater, self.today];
         KNOWN
             .into_iter()
             .zip(on)
@@ -74,10 +78,10 @@ mod tests {
     fn only_what_is_named() {
         assert_eq!(Parts::read("run stash\n"), Some(Parts::STASH));
         assert_eq!(Parts::read("run"), Some(Parts::STASH), "an older dashboard");
-        let more = Parts::read("run today stash").unwrap();
+        let more = Parts::read("run tomorrow stash").unwrap();
         assert!(more.stash);
-        assert_eq!(more.unknown, ["today"]);
-        let other = Parts::read("run today").unwrap();
+        assert_eq!(more.unknown, ["tomorrow"]);
+        let other = Parts::read("run tomorrow").unwrap();
         assert!(other.is_empty(), "the stash was not asked for");
         let fights = Parts::read("run fights").unwrap();
         assert!(fights.fights && !fights.stash);
@@ -85,6 +89,9 @@ mod tests {
         let theater = Parts::read("run theater").unwrap();
         assert!(theater.theater && !theater.stash && !theater.fights);
         assert_eq!(theater.names(), ["theater"]);
+        let today = Parts::read("run today").unwrap();
+        assert!(today.today && !today.stash);
+        assert_eq!(today.names(), ["today"]);
     }
 
     #[test]

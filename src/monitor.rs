@@ -26,6 +26,7 @@ use crate::parts::Parts;
 use crate::player_data::PlayerData;
 use crate::tally::Tally;
 use crate::theater::Theater;
+use crate::today::Today;
 use crate::{APP_ID, AppState, DataUpdated, Message, State, game, quiet};
 
 struct AppStateManager {
@@ -76,6 +77,8 @@ pub struct Monitor {
     journal: Option<Journal>,
     /// None: the player has not asked for the Theater.
     theater: Option<Theater>,
+    /// None: the player has not asked for it.
+    today: Option<Today>,
     /// What the player lets us read, null with a window.
     parts_rx: Option<watch::Receiver<Parts>>,
     pub(crate) is_game_open: fn() -> Option<bool>,
@@ -118,6 +121,7 @@ impl Monitor {
             tally: Tally::default(),
             journal: None,
             theater: None,
+            today: None,
             parts_rx: None,
             is_game_open: game::is_open,
         })
@@ -146,6 +150,9 @@ impl Monitor {
                 follow.on_theater(false);
             }
             _ => (),
+        }
+        if parts.today != self.today.is_some() {
+            self.today = parts.today.then(|| Today::new(follow.dir()));
         }
         follow.on_parts(parts);
         self.record_fights(fights);
@@ -335,6 +342,9 @@ impl Monitor {
                 if let Some(theater) = &mut self.theater {
                     theater.on_login(Utc::now().timestamp_millis());
                 }
+                if let Some(today) = &mut self.today {
+                    today.on_login();
+                }
             }
         }
         let GamePacket::Commands(commands) = packet else {
@@ -367,6 +377,13 @@ impl Monitor {
                 let at = Utc::now().timestamp_millis();
                 let who = |guid| self.player_data.character(guid);
                 theater.on_command(at, command.command_id, body, who);
+            }
+
+            if from_server
+                && let Some(today) = &mut self.today
+                && let Some(body) = command.proto_data.get(usize::from(command.header_len)..)
+            {
+                today.on_command(Utc::now().timestamp_millis(), command.command_id, body);
             }
 
             if from_server && let Some(follow) = &self.follow {

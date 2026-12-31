@@ -434,6 +434,28 @@ async fn the_theater_is_read_only_when_asked() {
     assert_eq!(pc.status("phase"), "saved", "the stash is not disturbed");
 }
 
+/// Off until it is asked for, and no part of the stash.
+#[tokio::test]
+async fn today_is_read_only_when_asked() {
+    use crate::today::FILE;
+    use crate::today::tests::{RESIN, resin};
+    let game = Game::new();
+    let (mut pc, mut server) = (Pc::new().await, Server::new());
+    pc.login(&mut server, &game, 1);
+    pc.get(server.command(RESIN, resin(160)));
+    pc.wait(4);
+    assert!(pc.read(FILE).is_none());
+    pc.monitor.take_parts(Parts::read("run today").unwrap());
+    pc.get(server.command(RESIN, resin(120)));
+    pc.wait(1);
+    assert_eq!(pc.read(FILE).unwrap()["resin"]["value"], 120);
+    assert_eq!(pc.status("reads"), serde_json::json!(["today"]));
+    pc.monitor.take_parts(Parts::STASH);
+    pc.get(server.command(RESIN, resin(80)));
+    pc.wait(1);
+    assert_eq!(pc.read(FILE).unwrap()["resin"]["value"], 120);
+}
+
 /// Off means off: nothing of the login is kept, and what was kept before is forgotten.
 #[tokio::test]
 async fn a_part_that_is_off_is_not_read() {

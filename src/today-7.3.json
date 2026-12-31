@@ -1,0 +1,9 @@
+{
+  "game": "7.3",
+  "resin": {"command": 6427, "list": 8, "key": 1, "is": 10020, "value": 2, "count": 4},
+  "clock": {"command": 6662, "value": 5, "next": 6},
+  "commissions": {"command": 26810, "done": 2},
+  "abyss": {"command": 2214, "season": 11, "stars": 6},
+  "theater": {"command": 7896, "record": 15, "season": 1, "difficulty": 203, "acts": [12, 626], "stars": 1548},
+  "stygian": {"command": 25603, "record": 6, "season": 39, "difficulty": [31, 37], "seconds": 38}
+}
