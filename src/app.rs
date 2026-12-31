@@ -20,8 +20,8 @@ use crate::monitor::Monitor;
 use crate::player_data::ExportSettings;
 use crate::update::check_for_app_update;
 use crate::{
-    AppState, ConfirmationType, Message, ReloadHandle, State, TracingLevel, admin, capture,
-    open_log_dir, wish,
+    AppState, ConfirmationType, Fights, Message, ReloadHandle, State, TracingLevel, admin, capture,
+    fights_dir, open_log_dir, wish,
 };
 
 /// genshin-lab: this is a modified version, and an update would replace it with the official build.
@@ -32,6 +32,8 @@ pub struct SavedAppState {
     pub(crate) export_settings: ExportSettings,
     #[serde(default)]
     auto_start_capture: bool,
+    #[serde(default)]
+    record_fights: bool,
     log_raw_packets: bool,
     #[serde(default)]
     tracing_level: TracingLevel,
@@ -57,6 +59,7 @@ impl Default for SavedAppState {
                 min_weapon_rarity: 3,
             },
             auto_start_capture: false,
+            record_fights: false,
             log_raw_packets: false,
             tracing_level: Default::default(),
         }
@@ -179,11 +182,36 @@ fn start_async_runtime(
                     return;
                 }
             };
+            let monitor = match fights_dir() {
+                Ok(dir) => monitor.fights_to(dir),
+                Err(e) => {
+                    tracing::error!("fights can't be recorded: {e}");
+                    monitor
+                }
+            };
             monitor.run().await;
         });
     });
     tracing::info!("started tokio");
     (ui_message_tx, state_rx, wish_url_rx)
+}
+
+fn open_fights_dir() -> Result<()> {
+    let dir = fights_dir()?;
+    std::fs::create_dir_all(&dir)?;
+    open::that_detached(dir)?;
+    Ok(())
+}
+
+fn fights_text(state: &AppState) -> Option<String> {
+    let text = match state.fights {
+        Fights::Off => return None,
+        Fights::Lost => "Can't be read in this version of the game yet".into(),
+        _ if !state.capturing => "Start the capture to record".into(),
+        Fights::Waits => "Starts after you log in to the game".into(),
+        Fights::Records => format!("Recording, saved since the start: {}", state.fights_saved),
+    };
+    Some(text)
 }
 
 impl IrminsulApp {
@@ -217,6 +245,10 @@ impl IrminsulApp {
             capture_backend,
             export_dir,
         );
+
+        if saved_state.record_fights && !unattended {
+            let _ = ui_message_tx.send(Message::RecordFights(true));
+        }
 
         // In unattended mode the monitor starts the capture itself.
         if saved_state.auto_start_capture && !unattended {
@@ -554,6 +586,10 @@ impl IrminsulApp {
         ui.separator();
         self.genshin_optimizer_ui(ui, app_state);
         ui.separator();
+        if !self.unattended {
+            self.fights_ui(ui, app_state);
+            ui.separator();
+        }
         self.wish_ui(ui);
         ui.separator();
         self.achievement_ui(ui, app_state);
@@ -587,6 +623,12 @@ impl IrminsulApp {
                 },
             );
         });
+        if app_state.taken {
+            ui.label("Genshin Lab is already reading the game.")
+                .on_hover_text("Only one program at a time reads the game on this computer.");
+            ui.label("Turn it off in its settings to use this window,");
+            ui.label("then log in to the game again.");
+        }
         egui::Grid::new("capture_stats")
             .striped(false)
             .num_columns(2)
@@ -666,6 +708,37 @@ impl IrminsulApp {
                 },
             );
         });
+    }
+
+    fn fights_ui(&mut self, ui: &mut egui::Ui, app_state: &AppState) {
+        egui::Sides::new().show(
+            ui,
+            |ui| {
+                Self::section_header(ui, "Fights");
+                ui.label(egui_material_icons::icons::ICON_HELP).on_hover_text(
+                    "Writes every fight to a file: hits, skills, the team with its gear. No UID and no nicknames. The last 500 are kept, and nothing is sent anywhere.",
+                );
+            },
+            |ui| {
+                if ui
+                    .button(egui_material_icons::icons::ICON_FOLDER_OPEN)
+                    .on_hover_text("Open folder")
+                    .clicked()
+                {
+                    open_fights_dir().toast_error(self);
+                }
+                if ui
+                    .checkbox(&mut self.saved_state.record_fights, "Record")
+                    .changed()
+                {
+                    let on = self.saved_state.record_fights;
+                    let _ = self.ui_message_tx.send(Message::RecordFights(on));
+                }
+            },
+        );
+        if let Some(text) = fights_text(app_state) {
+            ui.label(text);
+        }
     }
 
     fn genshin_optimizer_request_export(&mut self, target: OptimizerExportTarget) {

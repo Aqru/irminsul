@@ -16,9 +16,10 @@ This describes the `lab` branch as of December 31, 2026.
 ## What it reads
 
 - **The traffic between the game and its server** on this computer: UDP, ports 22101 and 22102. It is encrypted. The program watches the start of the session, gets the session key and decrypts the messages in memory. It ships with a set of keys for this, `keys/gi.json`.
-- From these messages it picks out characters, weapons, artifacts, materials and achievements. Three more parts are read only when they are turned on: fights, your Imaginarium Theater run, and today’s progress (resin, commissions, and your results in the current Spiral Abyss, Theater and Stygian Onslaught). Irminsul does not turn them on by itself. The program that runs it in the background can: ours turns on fights together with the items and leaves the other two off. Each part can be turned off separately. The other messages also pass through memory, but their contents are not saved.
+- From these messages it picks out characters, weapons, artifacts, materials and achievements. Three more parts are read only when they are turned on: fights, your Imaginarium Theater run, and today’s progress (resin, commissions, and your results in the current Spiral Abyss, Theater and Stygian Onslaught). Irminsul does not turn them on by itself. In the window you can turn on fights, “Record” is off until you do. The program that runs Irminsul in the background can turn on all three: ours turns on fights together with the items and leaves the other two off. Each part can be turned off separately. The other messages also pass through memory, but their contents are not saved.
 - **The game’s log and web cache**, only when run with a window. It looks there for your wish history link so that you can copy it.
 - **The names of running programs**, only in the background. This is how it knows whether the game is open. While the game is closed, it does not listen to the network.
+- **Whether another copy of this program is already reading the game.** Only one of them reads at a time, the other waits and says so.
 
 ## What it does not do
 
@@ -43,7 +44,7 @@ In the background without Npcap, Windows hands the program all network traffic o
 ## What stays on disk
 
 - The exported list, where you saved it. In the background it is `genshin_export_auto.json`, with a status file next to it that contains your UID.
-- If fight recording is on, a `fights` folder next to it has one file per fight: hits, skills used (including the 5 seconds before the first hit), character swaps, the team’s health, stats and effects, enemies and their health, and the gear of the characters in the fight. It contains no UID or nicknames, and other players’ characters are not named. The last 500 fights are kept.
+- If fight recording is on, a `fights` folder next to it (`%APPDATA%\Irminsul\data\fights` for the window) has one file per fight: hits, skills used (including the 5 seconds before the first hit), character swaps, the team’s health, stats and effects, enemies and their health, and the gear of the characters in the fight. It contains no UID or nicknames, and other players’ characters are not named. The last 500 fights are kept.
 - If reading the Theater is on, there is a `theater.json` file next to it: the act, Fantasia Flowers, refreshes, cards, characters and blessings of the run. It contains no UID or nicknames, and only the latest state is kept.
 - If reading today’s progress is on, there is a `today.json` file next to it: how much resin you have and when the next point comes, how many commissions are done, and the season, difficulty and result of the three modes. It contains your UID, so that two accounts on one computer are not mixed up, and no nicknames. Only the latest state is kept.
 - Logs for 7 days: `%APPDATA%\Irminsul\data\log`, or `C:\ProgramData\GenshinLab\log` in the background without Npcap. They do not contain your items.

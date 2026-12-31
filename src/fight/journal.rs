@@ -17,6 +17,7 @@ pub struct Journal {
     recorder: Recorder,
     missed: u64,
     login_at: Option<i64>,
+    saved: usize,
     /// A mistake in here costs the fights and never the stash.
     broken: bool,
 }
@@ -28,6 +29,7 @@ impl Journal {
             recorder: Recorder::default(),
             missed: 0,
             login_at: None,
+            saved: 0,
             broken: false,
         }
     }
@@ -56,6 +58,15 @@ impl Journal {
         self.broken || (silent && !self.recorder.knows_team())
     }
 
+    pub fn knows_team(&self) -> bool {
+        self.recorder.knows_team()
+    }
+
+    /// How many fights are written.
+    pub fn saved(&self) -> usize {
+        self.saved
+    }
+
     pub fn on_command(&mut self, at: i64, command: u16, body: &[u8]) {
         self.safely(|j| j.recorder.command(at, command, body));
     }
@@ -78,11 +89,13 @@ impl Journal {
     }
 
     /// The recording is turned off or the program ends: what there is of the last fight is kept.
-    pub fn close(mut self, artifact: impl Fn(u64) -> Option<Artifact>) {
+    /// How many it has written in all.
+    pub fn close(mut self, artifact: impl Fn(u64) -> Option<Artifact>) -> usize {
         self.safely(|j| {
             j.recorder.cut();
             j.write(artifact);
         });
+        self.saved
     }
 
     fn write(&mut self, artifact: impl Fn(u64) -> Option<Artifact>) {
@@ -96,7 +109,10 @@ impl Journal {
                 .and_then(|()| file.write(&self.dir))
                 .and_then(|size| prune(&self.dir, KEEP).map(|()| size));
             match written {
-                Ok(size) => tracing::info!("fights: one more, {size} bytes"),
+                Ok(size) => {
+                    self.saved += 1;
+                    tracing::info!("fights: one more, {size} bytes");
+                }
                 Err(e) => tracing::error!("fights: can't be written: {e}"),
             }
         }

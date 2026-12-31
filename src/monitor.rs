@@ -27,7 +27,8 @@ use crate::player_data::PlayerData;
 use crate::tally::Tally;
 use crate::theater::Theater;
 use crate::today::Today;
-use crate::{APP_ID, AppState, DataUpdated, Message, State, game, quiet};
+use crate::turn::{self, Mark};
+use crate::{APP_ID, AppState, DataUpdated, Fights, Message, State, game, quiet};
 
 struct AppStateManager {
     app_state: AppState,
@@ -50,6 +51,21 @@ impl AppStateManager {
     pub fn update_capturing_state(&mut self, capturing: bool) {
         self.app_state.capturing = capturing;
         let _ = self.state_tx.send(self.app_state.clone());
+    }
+
+    pub fn update_taken(&mut self, taken: bool) {
+        if self.app_state.taken != taken {
+            self.app_state.taken = taken;
+            let _ = self.state_tx.send(self.app_state.clone());
+        }
+    }
+
+    pub fn update_fights(&mut self, fights: Fights, saved: usize) {
+        if (self.app_state.fights, self.app_state.fights_saved) != (fights, saved) {
+            self.app_state.fights = fights;
+            self.app_state.fights_saved = saved;
+            let _ = self.state_tx.send(self.app_state.clone());
+        }
     }
 
     pub fn update_timestamps(&mut self, updated: DataUpdated) {
@@ -75,6 +91,16 @@ pub struct Monitor {
     tally: Tally,
     /// None: the player has not asked for the fights.
     journal: Option<Journal>,
+    /// Where a window writes the fights. Without one they go next to the stash.
+    window_fights: Option<PathBuf>,
+    /// Written by the journals that are closed.
+    fights_saved: usize,
+    /// While we listen.
+    mark: Option<Mark>,
+    /// While we listen with a window and record the fights.
+    records: Option<Mark>,
+    pub(crate) listens_name: String,
+    pub(crate) records_name: String,
     /// None: the player has not asked for the Theater.
     theater: Option<Theater>,
     /// None: the player has not asked for it.
@@ -120,11 +146,29 @@ impl Monitor {
             live: Live::default(),
             tally: Tally::default(),
             journal: None,
+            window_fights: None,
+            fights_saved: 0,
+            mark: None,
+            records: None,
+            #[cfg(not(test))]
+            listens_name: turn::LISTENS.into(),
+            #[cfg(not(test))]
+            records_name: turn::RECORDS.into(),
+            #[cfg(test)]
+            listens_name: turn::test_name(turn::LISTENS),
+            #[cfg(test)]
+            records_name: turn::test_name(turn::RECORDS),
             theater: None,
             today: None,
             parts_rx: None,
             is_game_open: game::is_open,
         })
+    }
+
+    /// With a window: the player ticks the fights there.
+    pub fn fights_to(mut self, dir: PathBuf) -> Self {
+        self.window_fights = Some(dir);
+        self
     }
 
     /// Without a window: the parts come from the control file.
@@ -188,6 +232,7 @@ impl Monitor {
         };
         if open == Some(false) {
             follow.on_game_closed();
+            follow.on_taken(None);
         } else if !listening && !follow.waits_for_retry() {
             self.handle_ui_msg(Message::StartCapture);
         }
@@ -207,9 +252,11 @@ impl Monitor {
                     Some(packet) = self.packet_rx.recv() => self.handle_packet(packet, Instant::now()),
                     Some(msg) = self.ui_message_rx.recv() => self.handle_ui_msg(msg),
                     Some(error) = self.capture_failed_rx.recv() => self.handle_capture_failed(error),
-                    _ = tick.tick(), if self.follow.is_some() => {
+                    _ = tick.tick() => if self.follow.is_some() {
                         self.watch_game();
                         self.follow_tick(Instant::now());
+                    } else {
+                        self.window_tick(Utc::now().timestamp_millis());
                     }
                 }
         }
@@ -217,13 +264,17 @@ impl Monitor {
 
     /// Off until the player asks for it. Turned off in the middle of a fight, it keeps what there is.
     fn record_fights(&mut self, on: bool) {
-        match (&self.follow, on) {
-            (Some(follow), true) if self.journal.is_none() => {
-                self.journal = Some(Journal::new(follow.dir().join("fights")));
+        let dir = match &self.follow {
+            Some(follow) => Some(follow.dir().join("fights")),
+            None => self.window_fights.clone(),
+        };
+        match (dir, on) {
+            (Some(dir), true) if self.journal.is_none() => {
+                self.journal = Some(Journal::new(dir));
             }
             (_, false) => {
                 if let Some(journal) = self.journal.take() {
-                    journal.close(|guid| self.player_data.artifact(guid));
+                    self.fights_saved += journal.close(|guid| self.player_data.artifact(guid));
                 }
                 if let Some(follow) = &mut self.follow {
                     follow.on_fights(false);
@@ -233,8 +284,47 @@ impl Monitor {
         }
     }
 
+    /// Once a second, and only with a window.
+    pub(crate) fn window_tick(&mut self, at: i64) {
+        if self.app_state.app_state.taken && !turn::is_taken(&self.listens_name) {
+            self.app_state.update_taken(false);
+        }
+        let mut fights = Fights::Off;
+        let mut saved = self.fights_saved;
+        if let Some(journal) = &mut self.journal {
+            journal.tick(at, |guid| self.player_data.artifact(guid));
+            saved += journal.saved();
+            fights = match () {
+                () if journal.is_lost(at) => Fights::Lost,
+                () if journal.knows_team() => Fights::Records,
+                () => Fights::Waits,
+            };
+        }
+        self.app_state.update_fights(fights, saved);
+        let records = self.mark.is_some() && matches!(fights, Fights::Waits | Fights::Records);
+        match (records, &self.records) {
+            (true, None) => self.records = turn::take(&self.records_name),
+            (false, Some(_)) => self.records = None,
+            _ => (),
+        }
+    }
+
+    /// Our turn to listen. False: another program does, and it is told to the player.
+    fn take_turn(&mut self) -> bool {
+        if self.mark.is_none() {
+            self.mark = turn::take(&self.listens_name);
+        }
+        let taken = self.mark.is_none();
+        self.app_state.update_taken(taken);
+        if let Some(follow) = &mut self.follow {
+            follow.on_taken(taken.then(|| turn::is_taken(&self.records_name)));
+        }
+        !taken
+    }
+
     fn handle_capture_failed(&mut self, error: String) {
         self.capture_cancel_token = None;
+        self.mark = None;
         self.app_state.update_capturing_state(false);
         if let Some(follow) = &mut self.follow {
             follow.on_capture_failed(error, Instant::now());
@@ -282,11 +372,15 @@ impl Monitor {
         }
     }
 
-    fn handle_ui_msg(&mut self, msg: Message) {
+    pub(crate) fn handle_ui_msg(&mut self, msg: Message) {
         match msg {
             Message::StartCapture => {
                 if self.capture_cancel_token.is_some() {
                     tracing::warn!("Capture start request with an existing cancel token");
+                }
+
+                if !self.take_turn() {
+                    return;
                 }
 
                 // Spawn capture task.
@@ -312,8 +406,16 @@ impl Monitor {
                     return;
                 };
                 cancel_token.cancel();
+                self.mark = None;
+                // The fight that was going on is written by the next tick.
+                if self.follow.is_none()
+                    && let Some(journal) = &mut self.journal
+                {
+                    journal.on_game_closed();
+                }
                 self.app_state.update_capturing_state(false);
             }
+            Message::RecordFights(on) => self.record_fights(on),
             Message::ExportGenshinOptimizer(settings, reply_tx) => {
                 let _ = reply_tx.send(self.player_data.export_genshin_optimizer(&settings));
             }
@@ -338,17 +440,18 @@ impl Monitor {
     }
 
     fn handle_game_packet(&mut self, from_server: bool, packet: GamePacket, now: Instant) {
+        let login = matches!(
+            packet,
+            GamePacket::Connection(ConnectionPacket::HandshakeRequested)
+        );
+        if login && let Some(journal) = &mut self.journal {
+            journal.on_login(Utc::now().timestamp_millis());
+        }
         if let Some(follow) = &mut self.follow {
             follow.on_packet(&packet, now);
-            if matches!(
-                packet,
-                GamePacket::Connection(ConnectionPacket::HandshakeRequested)
-            ) {
+            if login {
                 self.live.on_login(&self.player_data);
                 self.tally.on_login(now);
-                if let Some(journal) = &mut self.journal {
-                    journal.on_login(Utc::now().timestamp_millis());
-                }
                 if let Some(theater) = &mut self.theater {
                     theater.on_login(Utc::now().timestamp_millis());
                 }

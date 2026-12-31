@@ -92,6 +92,10 @@ struct Status<'a> {
     game: Option<bool>,
     /// The network is being read right now.
     listening: bool,
+    /// Another program reads the game, so this one waits.
+    taken: bool,
+    /// It is a window that records the fights.
+    taken_records: bool,
     /// The parts that are really read. A build without this field reads the stash whatever is asked.
     reads: Vec<&'static str>,
     unknown: &'a [String],
@@ -114,6 +118,8 @@ pub struct Follow {
     last_export: Option<String>,
     game: Option<bool>,
     listening: bool,
+    /// Another program reads the game. Does it record the fights?
+    taken: Option<bool>,
     parts: Parts,
 
     login_at: Option<Instant>,
@@ -156,6 +162,7 @@ impl Follow {
             last_export: None,
             game: None,
             listening: false,
+            taken: None,
             parts: Parts::STASH,
             login_at: None,
             unreadable_packets: 0,
@@ -217,6 +224,18 @@ impl Follow {
         if (self.game, self.listening) != (game, listening) {
             self.game = game;
             self.listening = listening;
+            self.status_at = None;
+        }
+    }
+
+    /// `taken`: another program listens, and does it record the fights?
+    pub fn on_taken(&mut self, taken: Option<bool>) {
+        if self.taken != taken {
+            if self.taken.is_some() != taken.is_some() {
+                let who = taken.map_or("nobody else", |_| "another program");
+                tracing::info!("{who} listens to the game");
+            }
+            self.taken = taken;
             self.status_at = None;
         }
     }
@@ -473,6 +492,8 @@ impl Follow {
             today_lost: self.today_lost,
             game: self.game,
             listening: self.listening,
+            taken: self.taken.is_some(),
+            taken_records: self.taken == Some(true),
             reads: self.parts.names(),
             unknown: &self.parts.unknown,
             exe: std::env::current_exe().ok(),
