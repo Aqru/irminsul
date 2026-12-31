@@ -3,7 +3,7 @@
 //!
 //! Every part comes at each login, resin and commissions also when they change. Only counts and ids
 //! of the seasons go to the file. What has not come or is not understood is not in it: no zeros
-//! and no guesses. No guid, UID or name is in it.
+//! and no guesses. The UID says whose it is: two may play on one PC. No guid and no name is in it.
 //!
 //! Where the numbers are was found by comparing four logins of one evening with pictures of the
 //! screen, version 7.3 of the game. They change with the versions, so they are data and not code.
@@ -21,6 +21,8 @@ const SCHEMA: u32 = 1;
 /// One point of resin takes eight minutes.
 const POINT_MS: i64 = 480_000;
 const FULL: u64 = 200;
+/// The resin comes in the first seconds after a login.
+const RESIN_MS: i64 = 180_000;
 const COMMISSIONS: u64 = 4;
 const STARS: u64 = 36;
 
@@ -93,6 +95,9 @@ static FIELDS: LazyLock<Fields> =
 /// `at` everywhere: when the game has said it, milliseconds since the epoch, also when it is the same.
 #[derive(Debug, Default, Deserialize, Serialize)]
 struct State {
+    /// None: the stash is not read, so nobody knows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    uid: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     resin: Option<Resin>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -220,6 +225,8 @@ fn stygian(body: Message, at: i64) -> Option<Stygian> {
 pub struct Today {
     path: PathBuf,
     state: State,
+    /// Of the login, while the resin has not come after it.
+    waits_since: Option<i64>,
 }
 
 impl Today {
@@ -232,12 +239,36 @@ impl Today {
             .filter(|k| k.schema_version == SCHEMA && k.fields == FIELDS.game)
             .map(|k| k.state)
             .unwrap_or_default();
-        Self { path, state }
+        Self {
+            path,
+            state,
+            waits_since: None,
+        }
     }
 
     /// It may be another account. Everything is said again in a moment, and until then the file stays.
-    pub fn on_login(&mut self) {
+    pub fn on_login(&mut self, at: i64) {
         self.state = State::default();
+        self.waits_since = Some(at);
+    }
+
+    pub fn on_game_closed(&mut self) {
+        self.waits_since = None;
+    }
+
+    /// It can't be read: the game has been updated and calls everything by other numbers.
+    pub fn is_lost(&self, at: i64) -> bool {
+        self.waits_since.is_some_and(|login| at - login > RESIN_MS)
+    }
+
+    pub fn on_account(&mut self, uid: Option<u64>) {
+        if uid.is_some() && self.state.uid != uid {
+            if self.state.uid.is_some() {
+                self.state = State::default();
+            }
+            self.state.uid = uid;
+            self.write();
+        }
     }
 
     pub fn on_command(&mut self, at: i64, command: u16, body: &[u8]) {
@@ -263,6 +294,7 @@ impl Today {
             let next = state.resin.as_ref().and_then(|r| r.next);
             let next = next.filter(|&next| next > at && value < FULL);
             state.resin = Some(Resin { value, at, next });
+            self.waits_since = None;
         } else if command == f.clock.command {
             // A full bar has no clock.
             let (Some(next), value) = (body.int(f.clock.next), body.int(f.clock.value)) else {
@@ -348,7 +380,7 @@ pub mod tests {
         }
 
         fn login(&mut self) {
-            self.today.on_login();
+            self.today.on_login(NOON);
             self.get(NOON, RESIN, resin(160));
             self.get(NOON, 26_810, m().int(2, 3));
             self.get(NOON, 2214, m().int(6, 33).int(7, 12).int(11, 91));
@@ -455,6 +487,40 @@ pub mod tests {
     }
 
     #[test]
+    fn two_accounts_on_one_pc_are_told_apart() {
+        let mut pc = Pc::new();
+        pc.login();
+        assert_eq!(pc.file().get("uid"), None);
+        pc.today.on_account(Some(700_000_001));
+        assert_eq!(pc.file()["uid"], 700_000_001);
+        assert_eq!(pc.file()["resin"]["value"], 160);
+        pc.today = Today::new(pc.dir.path());
+        pc.get(NOON + 7, RESIN, resin(120));
+        assert_eq!(pc.file()["uid"], 700_000_001);
+        // Turned on again after the other one has played.
+        pc.today.on_account(Some(700_000_002));
+        assert_eq!(pc.file()["uid"], 700_000_002);
+        assert_eq!(pc.file().get("resin"), None);
+        // Another login: until the stash has come nobody knows whose it is.
+        pc.login();
+        assert_eq!(pc.file().get("uid"), None);
+    }
+
+    #[test]
+    fn no_resin_after_a_login_means_other_numbers() {
+        let mut pc = Pc::new();
+        assert!(!pc.today.is_lost(NOON + RESIN_MS * 9), "nobody plays");
+        pc.today.on_login(NOON);
+        assert!(!pc.today.is_lost(NOON + RESIN_MS));
+        assert!(pc.today.is_lost(NOON + RESIN_MS + 1));
+        pc.get(NOON + RESIN_MS + 2, RESIN, resin(1));
+        assert!(!pc.today.is_lost(NOON + RESIN_MS * 9));
+        pc.today.on_login(NOON);
+        pc.today.on_game_closed();
+        assert!(!pc.today.is_lost(NOON + RESIN_MS * 9));
+    }
+
+    #[test]
     fn a_restart_keeps_the_seasons_and_another_login_does_not() {
         let mut pc = Pc::new();
         pc.login();
@@ -462,7 +528,7 @@ pub mod tests {
         pc.get(NOON + 7, RESIN, resin(120));
         assert_eq!(pc.file()["abyss"]["stars"], 33);
         assert_eq!(pc.file()["resin"]["value"], 120);
-        pc.today.on_login();
+        pc.today.on_login(NOON + 8);
         pc.get(NOON + 9, RESIN, resin(40));
         assert_eq!(pc.file().get("abyss"), None);
     }
